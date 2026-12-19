@@ -1,0 +1,298 @@
+{
+  "entities": {
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "Custom user-authored music playlist synced to Firebase Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist display title (1-60 chars)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional playlist note (0-200 chars)."
+        },
+        "coverColorHex": {
+          "type": "integer",
+          "description": "Accent ARGB color integer."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Ordered list of track summary maps (max 100)."
+        },
+        "trackCount": {
+          "type": "integer",
+          "description": "Track count matching tracks.size()."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when playlist was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when playlist was last updated."
+        }
+      },
+      "required": ["userId", "name", "coverColorHex", "tracks", "trackCount", "createdAt", "updatedAt"]
+    },
+    "ListenEvent": {
+      "title": "ListenEvent",
+      "description": "Recorded user playback, repeat, skip, or like telemetry for Taste Profile and Wrapped.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "trackId": {
+          "type": "string",
+          "description": "Track identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Track artist."
+        },
+        "album": {
+          "type": "string",
+          "description": "Track album."
+        },
+        "moodName": {
+          "type": "string",
+          "description": "MusicMood enum name."
+        },
+        "language": {
+          "type": "string",
+          "description": "Track language label."
+        },
+        "bpm": {
+          "type": "integer",
+          "description": "Track BPM."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional cover artwork URL."
+        },
+        "previewUrl": {
+          "type": "string",
+          "description": "Optional playable audio URL."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["PLAY", "COMPLETE", "REPEAT", "SKIP", "LIKE"],
+          "description": "Taste signal event type."
+        },
+        "listenedMs": {
+          "type": "integer",
+          "description": "Duration listened in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "trackId", "title", "artist", "moodName", "eventType", "listenedMs", "createdAt", "updatedAt"]
+    },
+    "BlendProfile": {
+      "title": "BlendProfile",
+      "description": "Non-PII taste snapshot shared via code so two friends can create a Blend.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID."
+        },
+        "shareCode": {
+          "type": "string",
+          "description": "Alphanumeric Blend invite code."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public listener name or alias."
+        },
+        "topMoods": {
+          "type": "array",
+          "description": "Top MusicMood names (max 5)."
+        },
+        "topArtists": {
+          "type": "array",
+          "description": "Top artist names (max 10)."
+        },
+        "topTrackTitles": {
+          "type": "array",
+          "description": "Top track titles (max 10)."
+        },
+        "seedTracks": {
+          "type": "array",
+          "description": "Sample track maps for Blend mixing (max 12)."
+        },
+        "totalMinutes": {
+          "type": "integer",
+          "description": "Accumulated listening minutes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "shareCode", "displayName", "topMoods", "topArtists", "topTrackTitles", "seedTracks", "totalMinutes", "createdAt", "updatedAt"]
+    },
+    "CollaborativePlaylist": {
+      "title": "CollaborativePlaylist",
+      "description": "Shared collaborative playlist editable by joined friends.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID."
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Alphanumeric invite code."
+        },
+        "title": {
+          "type": "string",
+          "description": "Collaborative playlist title."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Joined member UIDs (max 20)."
+        },
+        "memberNames": {
+          "type": "array",
+          "description": "Joined member display aliases (max 20)."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Shared playlist track maps (max 100)."
+        },
+        "joinOpen": {
+          "type": "boolean",
+          "description": "Whether invite code joining is open."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "inviteCode", "title", "memberUids", "memberNames", "tracks", "joinOpen", "createdAt", "updatedAt"]
+    },
+    "JamRoom": {
+      "title": "JamRoom",
+      "description": "Real-time group listening Jam session with synced track, queue, and live reactions.",
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "description": "Host Firebase Auth UID."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Host display alias."
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Alphanumeric Jam room code."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "ENDED"],
+          "description": "Jam lifecycle status."
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Joined participant UIDs (max 20)."
+        },
+        "participantNames": {
+          "type": "array",
+          "description": "Joined participant aliases (max 20)."
+        },
+        "currentTrack": {
+          "type": "object",
+          "description": "Currently synced track map."
+        },
+        "playingState": {
+          "type": "boolean",
+          "description": "Whether Jam playback is playing."
+        },
+        "positionMs": {
+          "type": "integer",
+          "description": "Current playback position in milliseconds."
+        },
+        "queueTracks": {
+          "type": "array",
+          "description": "Shared Jam queue track maps (max 40)."
+        },
+        "lastReaction": {
+          "type": "string",
+          "description": "Optional live reaction emoji/label."
+        },
+        "lastReactionBy": {
+          "type": "string",
+          "description": "Optional alias of user sending reaction."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["hostId", "hostName", "roomCode", "status", "participantUids", "participantNames", "playingState", "positionMs", "queueTracks", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "User's private synced custom playlists."
+    },
+    "/users/{userId}/listen_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ListenEvent" },
+      "description": "User's persistent listening history and taste signal log."
+    },
+    "/blend_profiles/{shareCode}": {
+      "schema": { "$ref": "#/entities/BlendProfile" },
+      "description": "Public non-PII taste snapshot shared by invite code for Blend playlists."
+    },
+    "/collab_playlists/{playlistCode}": {
+      "schema": { "$ref": "#/entities/CollaborativePlaylist" },
+      "description": "Multi-user collaborative playlists shared by invite code."
+    },
+    "/jam_rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/JamRoom" },
+      "description": "Real-time group listening Jam rooms."
+    }
+  }
+}

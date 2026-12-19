@@ -1,0 +1,42 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+
+    <!-- Outer hollow pill frame indicating RGB OFF -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeAlpha="0.72"
+        android:pathData="M4,5.5 L20,5.5 A2.5,2.5 0 0,1 22.5,8 L22.5,16 A2.5,2.5 0 0,1 20,18.5 L4,18.5 A2.5,2.5 0 0,1 1.5,16 L1.5,8 A2.5,2.5 0 0,1 4,5.5 Z" />
+
+    <!-- Letter R -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.5,15 L4.5,9 L7.1,9 C8.0,9 8.5,9.5 8.5,10.5 C8.5,11.4 8.0,12 7.1,12 L4.5,12 M6.9,12 L8.6,15" />
+
+    <!-- Letter G -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14.0,10.2 C13.6,9.4 12.9,9 12.0,9 C10.6,9 9.8,10.2 9.8,12 C9.8,13.8 10.6,15 12.0,15 C13.2,15 14.0,14.2 14.0,12.8 L14.0,12.2 L12.2,12.2" />
+
+    <!-- Letter B -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M15.8,15 L15.8,9 L18.2,9 C19.0,9 19.5,9.5 19.5,10.3 C19.5,11.1 19.0,11.7 18.2,11.8 L15.8,11.8 M18.4,11.8 C19.3,11.9 19.8,12.5 19.8,13.4 C19.8,14.4 19.2,15 18.2,15 L15.8,15" />
+</vector>

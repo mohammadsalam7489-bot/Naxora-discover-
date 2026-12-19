@@ -1,0 +1,255 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security & Validation Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isBoundedStringList(arr, maxCount) {
+      return arr is list && arr.size() <= maxCount && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isBoundedMapList(arr, maxCount) {
+      return arr is list && arr.size() <= maxCount && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidPlaylist(data, expectedUid) {
+      return data.userId is string && data.userId == expectedUid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 200)) &&
+             data.coverColorHex is int &&
+             isBoundedMapList(data.tracks, 100) &&
+             data.trackCount is int && data.trackCount >= 0 && data.trackCount <= 100 &&
+             data.trackCount == data.tracks.size() &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidListenEvent(data, expectedUid) {
+      return data.userId is string && data.userId == expectedUid &&
+             data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 160 &&
+             (!('album' in data) || data.album == null || (data.album is string && data.album.size() <= 160)) &&
+             data.moodName is string && data.moodName.size() >= 1 && data.moodName.size() <= 40 &&
+             (!('language' in data) || data.language == null || (data.language is string && data.language.size() <= 60)) &&
+             (!('bpm' in data) || data.bpm == null || (data.bpm is int && data.bpm >= 40 && data.bpm <= 260)) &&
+             (!('artworkUrl' in data) || data.artworkUrl == null || (data.artworkUrl is string && data.artworkUrl.size() <= 600)) &&
+             (!('previewUrl' in data) || data.previewUrl == null || (data.previewUrl is string && data.previewUrl.size() <= 1200)) &&
+             data.eventType in ['PLAY', 'COMPLETE', 'REPEAT', 'SKIP', 'LIKE'] &&
+             data.listenedMs is int && data.listenedMs >= 0 && data.listenedMs <= 7200000 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBlendProfile(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidId(data.shareCode) && data.shareCode.size() >= 4 && data.shareCode.size() <= 24 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             isBoundedStringList(data.topMoods, 5) &&
+             isBoundedStringList(data.topArtists, 10) &&
+             isBoundedStringList(data.topTrackTitles, 10) &&
+             isBoundedMapList(data.seedTracks, 12) &&
+             data.totalMinutes is int && data.totalMinutes >= 0 && data.totalMinutes <= 1000000 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCollabPlaylist(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidId(data.inviteCode) && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 24 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             isBoundedStringList(data.memberUids, 20) &&
+             isBoundedStringList(data.memberNames, 20) &&
+             data.ownerId in data.memberUids &&
+             isBoundedMapList(data.tracks, 100) &&
+             data.joinOpen is bool &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidJamRoom(data) {
+      return data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
+             isValidId(data.roomCode) && data.roomCode.size() >= 4 && data.roomCode.size() <= 24 &&
+             data.status in ['ACTIVE', 'ENDED'] &&
+             isBoundedStringList(data.participantUids, 20) &&
+             isBoundedStringList(data.participantNames, 20) &&
+             data.hostId in data.participantUids &&
+             (!('currentTrack' in data) || data.currentTrack == null || (data.currentTrack is map && data.currentTrack.keys().size() <= 16)) &&
+             data.playingState is bool &&
+             data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 7200000 &&
+             isBoundedMapList(data.queueTracks, 40) &&
+             (!('lastReaction' in data) || data.lastReaction == null || (data.lastReaction is string && data.lastReaction.size() <= 40)) &&
+             (!('lastReactionBy' in data) || data.lastReactionBy == null || (data.lastReactionBy is string && data.lastReactionBy.size() <= 40)) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- 1. User Custom Playlists ---
+    match /users/{userId}/playlists/{playlistId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(playlistId);
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(playlistId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'coverColorHex', 'tracks', 'trackCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'description', 'coverColorHex', 'tracks', 'trackCount', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidPlaylist(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(playlistId) &&
+                       isValidPlaylist(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'coverColorHex', 'tracks', 'trackCount', 'updatedAt']);
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(playlistId);
+    }
+
+    // --- 2. User Persistent Listening Telemetry ---
+    match /users/{userId}/listen_events/{eventId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(eventId);
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(eventId) &&
+                       incoming().keys().hasAll(['userId', 'trackId', 'title', 'artist', 'moodName', 'eventType', 'listenedMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'trackId', 'title', 'artist', 'album', 'moodName', 'language', 'bpm', 'artworkUrl', 'previewUrl', 'eventType', 'listenedMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidListenEvent(incoming(), userId);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(eventId);
+    }
+
+    // --- 3. Public Non-PII Blend Snapshots (Lookup by invite code) ---
+    match /blend_profiles/{shareCode} {
+      allow get: if isSignedIn() && isValidId(shareCode);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(shareCode) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().shareCode == shareCode &&
+                       incoming().keys().hasAll(['ownerId', 'shareCode', 'displayName', 'topMoods', 'topArtists', 'topTrackTitles', 'seedTracks', 'totalMinutes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'shareCode', 'displayName', 'topMoods', 'topArtists', 'topTrackTitles', 'seedTracks', 'totalMinutes', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidBlendProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(shareCode) &&
+                       isValidBlendProfile(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().shareCode == existing().shareCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'topMoods', 'topArtists', 'topTrackTitles', 'seedTracks', 'totalMinutes', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(shareCode) && existing().ownerId == request.auth.uid;
+    }
+
+    // --- 4. Shared Collaborative Playlists ---
+    match /collab_playlists/{playlistCode} {
+      allow get: if isSignedIn() && isValidId(playlistCode);
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(playlistCode) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().inviteCode == playlistCode &&
+                       incoming().keys().hasAll(['ownerId', 'inviteCode', 'title', 'memberUids', 'memberNames', 'tracks', 'joinOpen', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'inviteCode', 'title', 'memberUids', 'memberNames', 'tracks', 'joinOpen', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidCollabPlaylist(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(playlistCode) &&
+                       isValidCollabPlaylist(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().inviteCode == existing().inviteCode &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action: Join via invite code (append-only membership)
+                         (existing().joinOpen == true &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().memberUids.hasAll(existing().memberUids) &&
+                          incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt'])) ||
+                         // Action: Member adds/edits shared tracks
+                         (request.auth.uid in existing().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['tracks', 'updatedAt'])) ||
+                         // Action: Owner manages playlist details or lock state
+                         (existing().ownerId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'tracks', 'joinOpen', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(playlistCode) && existing().ownerId == request.auth.uid;
+    }
+
+    // --- 5. Live Group Jam Rooms ---
+    match /jam_rooms/{roomCode} {
+      allow get: if isSignedIn() && isValidId(roomCode);
+      allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomCode) &&
+                       incoming().hostId == request.auth.uid &&
+                       incoming().roomCode == roomCode &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll(['hostId', 'hostName', 'roomCode', 'status', 'participantUids', 'participantNames', 'playingState', 'positionMs', 'queueTracks', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostId', 'hostName', 'roomCode', 'status', 'participantUids', 'participantNames', 'currentTrack', 'playingState', 'positionMs', 'queueTracks', 'lastReaction', 'lastReactionBy', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidJamRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomCode) &&
+                       existing().status != 'ENDED' &&
+                       isValidJamRoom(incoming()) &&
+                       incoming().hostId == existing().hostId &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action: Friend joins active Jam room
+                         (existing().status == 'ACTIVE' &&
+                          request.auth.uid in incoming().participantUids &&
+                          incoming().participantUids.hasAll(existing().participantUids) &&
+                          incoming().participantUids.size() <= existing().participantUids.size() + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'participantNames', 'updatedAt'])) ||
+                         // Action: Joined participant sends a live reaction
+                         (request.auth.uid in existing().participantUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastReaction', 'lastReactionBy', 'updatedAt'])) ||
+                         // Action: Joined participant queues a track
+                         (request.auth.uid in existing().participantUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['queueTracks', 'updatedAt'])) ||
+                         // Action: Host controls playback state, track, queue, or ends Jam
+                         (existing().hostId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['currentTrack', 'playingState', 'positionMs', 'queueTracks', 'status', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(roomCode) && existing().hostId == request.auth.uid;
+    }
+  }
+}

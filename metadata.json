@@ -1,0 +1,6 @@
+{
+  "name": "Naxora Web",
+  "description": "Smart AI website discovery, verified web tools, and Free Fire gaming music hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
