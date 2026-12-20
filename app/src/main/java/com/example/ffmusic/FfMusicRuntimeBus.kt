@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import com.example.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,8 +24,8 @@ object FfMusicRuntimeBus {
     const val NOTIF_DETECTED_ID = 7102
     const val NOTIF_PLAYBACK_ID = 7103
 
-    const val ACTION_NOT_NOW = "com.example.ffmusic.ACTION_NOT_NOW"
-    const val ACTION_RESTART_MONITOR = "com.example.ffmusic.ACTION_RESTART_MONITOR"
+    const val ACTION_NOT_NOW = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_NOT_NOW"
+    const val ACTION_RESTART_MONITOR = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_RESTART_MONITOR"
     const val EXTRA_OPEN_FF_MUSIC_SETTINGS = "extra_open_ff_music_settings"
 
     private val _snapshot = MutableStateFlow(FfPlaybackSnapshot())

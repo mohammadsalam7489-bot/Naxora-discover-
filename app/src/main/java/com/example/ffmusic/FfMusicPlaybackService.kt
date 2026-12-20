@@ -22,6 +22,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
@@ -720,16 +721,16 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     }
 
     companion object {
-        const val ACTION_START_FF_MUSIC = "com.example.ffmusic.ACTION_START_FF_MUSIC"
-        const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.ffmusic.ACTION_TOGGLE_PLAY_PAUSE"
-        const val ACTION_NEXT = "com.example.ffmusic.ACTION_NEXT"
-        const val ACTION_PREV = "com.example.ffmusic.ACTION_PREV"
-        const val ACTION_VOL_UP = "com.example.ffmusic.ACTION_VOL_UP"
-        const val ACTION_VOL_DOWN = "com.example.ffmusic.ACTION_VOL_DOWN"
-        const val ACTION_HIDE_ICON = "com.example.ffmusic.ACTION_HIDE_ICON"
-        const val ACTION_SHOW_ICON = "com.example.ffmusic.ACTION_SHOW_ICON"
-        const val ACTION_STOP_FF_SESSION = "com.example.ffmusic.ACTION_STOP_FF_SESSION"
-        const val ACTION_PLAY_ONLINE_CANDIDATE = "com.example.ffmusic.ACTION_PLAY_ONLINE_CANDIDATE"
+        const val ACTION_START_FF_MUSIC = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_START_FF_MUSIC"
+        const val ACTION_TOGGLE_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_TOGGLE_PLAY_PAUSE"
+        const val ACTION_NEXT = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_NEXT"
+        const val ACTION_PREV = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_PREV"
+        const val ACTION_VOL_UP = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_VOL_UP"
+        const val ACTION_VOL_DOWN = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_VOL_DOWN"
+        const val ACTION_HIDE_ICON = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_HIDE_ICON"
+        const val ACTION_SHOW_ICON = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_SHOW_ICON"
+        const val ACTION_STOP_FF_SESSION = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_STOP_FF_SESSION"
+        const val ACTION_PLAY_ONLINE_CANDIDATE = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_PLAY_ONLINE_CANDIDATE"
         const val EXTRA_TRACK_ID = "extra_ff_track_id"
         const val EXTRA_PREVIEW_OVERLAY_ONLY = "extra_ff_preview_overlay_only"
         const val EXTRA_ONLINE_TITLE = "extra_ff_online_title"

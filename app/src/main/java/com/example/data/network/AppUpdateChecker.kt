@@ -45,8 +45,8 @@ class AppUpdateChecker(
         primaryRepo: String = BuildConfig.GITHUB_REPO
     ): AppUpdateState = withContext(Dispatchers.IO) {
         try {
-            val primaryResult = fetchLatestRelease(owner, primaryRepo)
-            val release = primaryResult ?: discoverReleaseFromOwnerRepos(owner, primaryRepo)
+            val primaryRelease = fetchLatestRelease(owner, primaryRepo)
+            val release = primaryRelease ?: discoverNaxoraRepoRelease(owner, primaryRepo)
             if (release == null) {
                 return@withContext AppUpdateState.UpToDate(currentVersion)
             }
@@ -73,8 +73,8 @@ class AppUpdateChecker(
         return parseReleaseJson(body)
     }
 
-    private fun discoverReleaseFromOwnerRepos(owner: String, alreadyCheckedRepo: String): AppUpdateInfo? {
-        val reposUrl = "https://api.github.com/users/$owner/repos?sort=updated&per_page=10"
+    private fun discoverNaxoraRepoRelease(owner: String, alreadyCheckedRepo: String): AppUpdateInfo? {
+        val reposUrl = "https://api.github.com/users/$owner/repos?sort=updated&per_page=15"
         val body = executeGet(reposUrl) ?: return null
         val repos = JSONArray(body)
 
@@ -83,20 +83,26 @@ class AppUpdateChecker(
             val repoObj = repos.optJSONObject(i) ?: continue
             val name = repoObj.optString("name")
             if (name.isBlank() || name.equals(alreadyCheckedRepo, ignoreCase = true)) continue
+            val lowerName = name.lowercase()
+            // Strictly exclude any original or sibling WebNexus repositories
+            if (lowerName.contains("webnexus") || (lowerName.contains("nexus") && !lowerName.contains("naxora"))) {
+                continue
+            }
             candidates += name
         }
 
-        // Prioritize repositories whose name suggests WebNexus first
-        val prioritized = candidates.sortedByDescending {
-            it.contains("webnexus", ignoreCase = true) || it.contains("nexus", ignoreCase = true)
-        }
-
+        val prioritized = candidates.sortedByDescending { it.contains("naxora", ignoreCase = true) }
         for (repoName in prioritized) {
             val release = fetchLatestRelease(owner, repoName) ?: continue
-            val hasWebNexusApk = release.apkDownloadUrl?.contains("WebNexus", ignoreCase = true) == true ||
-                release.releaseName.contains("WebNexus", ignoreCase = true) ||
-                repoName.contains("webnexus", ignoreCase = true)
-            if (hasWebNexusApk || release.apkDownloadUrl != null) {
+            val apkUrl = release.apkDownloadUrl.orEmpty()
+            val releaseTitle = release.releaseName
+            if (apkUrl.contains("WebNexus", ignoreCase = true) || releaseTitle.contains("WebNexus", ignoreCase = true)) {
+                continue
+            }
+            val isNaxoraRelease = repoName.contains("naxora", ignoreCase = true) ||
+                apkUrl.contains("Naxora", ignoreCase = true) ||
+                releaseTitle.contains("Naxora", ignoreCase = true)
+            if (isNaxoraRelease && release.apkDownloadUrl != null) {
                 return release
             }
         }
@@ -107,7 +113,9 @@ class AppUpdateChecker(
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "WebNexus-Android/${BuildConfig.VERSION_NAME}")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header("User-Agent", "NaxoraWeb-Android/${BuildConfig.VERSION_NAME}")
             .get()
             .build()
 

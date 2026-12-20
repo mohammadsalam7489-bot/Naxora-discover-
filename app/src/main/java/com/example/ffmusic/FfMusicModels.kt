@@ -158,7 +158,7 @@ class FfDetectionStateMachine(
         ffModeEnabled: Boolean,
         foregroundPackage: String?,
         nowMs: Long,
-        ownPackageName: String = "com.aistudio.webnexus.qvxkrm"
+        ownPackageName: String = "com.aistudio.naxoraweb.znkmtp"
     ): FfDetectionEvent {
         if (!ffModeEnabled) {
             val wasActive = inFreeFireSession
@@ -263,7 +263,7 @@ class FfDetectionStateMachine(
  * when Free Fire has been open longer than the polling lookback window.
  */
 class FfForegroundTracker(
-    private val ownPackageName: String = "com.aistudio.webnexus.qvxkrm"
+    private val ownPackageName: String = "com.aistudio.naxoraweb.znkmtp"
 ) {
     private var resumedPackage: String? = null
     private var lastResumedTimeMs: Long = 0L

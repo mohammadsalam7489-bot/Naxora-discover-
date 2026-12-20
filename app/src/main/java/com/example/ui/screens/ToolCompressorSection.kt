@@ -522,7 +522,7 @@ fun MediaCompressorToolSection() {
                             Button(
                                 onClick = {
                                     val ext = if (out.isPdf) "pdf" else "jpg"
-                                    val fileName = "WebNexus_${out.compressedKb}KB_${System.currentTimeMillis()}.$ext"
+                                    val fileName = "Naxora_${out.compressedKb}KB_${System.currentTimeMillis()}.$ext"
                                     scope.launch {
                                         runCatching {
                                             DeviceImageCompressor.saveToDeviceMediaStoreIfSupported(
@@ -533,7 +533,7 @@ fun MediaCompressorToolSection() {
                                             )
                                         }.onSuccess { savedUri ->
                                             if (savedUri != null) {
-                                                val folder = if (out.isPdf) "Downloads/WebNexus" else "Pictures/WebNexus"
+                                                val folder = if (out.isPdf) "Downloads/Naxora" else "Pictures/Naxora"
                                                 statusMessage = "Saved to $folder/$fileName"
                                             } else {
                                                 createDocLauncher.launch(fileName)
@@ -565,7 +565,7 @@ fun MediaCompressorToolSection() {
                                 onClick = {
                                     val ext = if (out.isPdf) "pdf" else "jpg"
                                     val mime = if (out.isPdf) "application/pdf" else "image/jpeg"
-                                    val fileName = "WebNexus_${out.compressedKb}KB.$ext"
+                                    val fileName = "Naxora_${out.compressedKb}KB.$ext"
                                     scope.launch {
                                         runCatching {
                                             val uri = DeviceImageCompressor.createShareableCacheUri(

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,7 +43,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -80,7 +79,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ffmusic.FfMusicTopButton
 import com.example.data.local.CatalogSeedData
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdateState
@@ -110,9 +108,6 @@ import com.example.ui.theme.ChristmasSnow
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElectricCyanContainer
 import com.example.ui.theme.LuxuryHairline
-import com.example.ui.theme.MidnightSurface
-import com.example.ui.theme.MidnightSurfaceElevated
-import com.example.ui.theme.MidnightSurfaceHigh
 import com.example.ui.theme.OfficialGold
 import com.example.ui.theme.OfficialGoldBg
 import com.example.ui.theme.SoftViolet
@@ -148,11 +143,8 @@ fun HomeScreen(
     onVoiceSearchClick: () -> Unit,
     onCategoryClick: (WebsiteCategory) -> Unit,
     onOpenAllDirectory: () -> Unit,
-    onOpenTools: (DeviceToolTab) -> Unit = {},
     onOpenWebsite: (WebsiteEntry) -> Unit = {},
     onShowDetails: (WebsiteEntry) -> Unit = {},
-    isFfMusicEnabled: Boolean = false,
-    onOpenFfMusic: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -260,60 +252,47 @@ fun HomeScreen(
                             }
                         }
 
+                        val hasUpdateOrPatch = appUpdateState is AppUpdateState.UpdateAvailable ||
+                            otaPatchState is OtaPatchState.PatchAvailable ||
+                            otaPatchState is OtaPatchState.ReadyToRestart
                         Surface(
-                            onClick = { onOpenTools(DeviceToolTab.SCAM_CHECKER) },
+                            onClick = onCheckUpdatesClick,
                             shape = RoundedCornerShape(99.dp),
-                            color = ChristmasCrimson.copy(alpha = 0.16f),
-                            border = BorderStroke(0.75.dp, ChristmasGold.copy(alpha = 0.65f)),
+                            color = if (hasUpdateOrPatch) {
+                                VerifiedGreen.copy(alpha = 0.16f)
+                            } else {
+                                ChristmasCrimson.copy(alpha = 0.16f)
+                            },
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (hasUpdateOrPatch) VerifiedGreen.copy(alpha = 0.7f) else ChristmasGold.copy(alpha = 0.65f)
+                            ),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("home_header_tools_button")
+                                .testTag("home_header_update_button")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                HollyMistletoeSticker(size = 13.dp)
+                                HollyMistletoeSticker(size = 12.dp)
                                 Icon(
-                                    imageVector = Icons.Rounded.Security,
-                                    contentDescription = stringResource(R.string.nav_tools),
-                                    tint = ChristmasGold,
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = stringResource(R.string.check_updates_cd),
+                                    tint = if (hasUpdateOrPatch) VerifiedGreen else ChristmasGold,
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = stringResource(R.string.nav_tools),
+                                    text = if (hasUpdateOrPatch) "Update!" else "Updates",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 10.sp
                                     ),
-                                    color = ChristmasGold
+                                    color = if (hasUpdateOrPatch) VerifiedGreen else ChristmasGold
                                 )
                             }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FfMusicTopButton(
-                            isEnabled = isFfMusicEnabled,
-                            onClick = onOpenFfMusic
-                        )
-                        Text(
-                            text = if (isFfMusicEnabled) {
-                                "Active • Auto-detects Free Fire"
-                            } else {
-                                "Gaming music mode • 50 tracks"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = if (isFfMusicEnabled) VerifiedGreen else TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
                 }
             }
@@ -632,15 +611,7 @@ fun HomeScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         itemsIndexed(CatalogSeedData.popularTasks) { index, task ->
                             Surface(
-                                onClick = {
-                                    if (task.contains("Scan SMS", ignoreCase = true) || task.contains("Web Link", ignoreCase = true)) {
-                                        onOpenTools(DeviceToolTab.SCAM_CHECKER)
-                                    } else if (task.contains("Resize Photo", ignoreCase = true) || task.contains("PDF to KB", ignoreCase = true)) {
-                                        onOpenTools(DeviceToolTab.PHOTO_COMPRESSOR)
-                                    } else {
-                                        onSubmitSearch(task)
-                                    }
-                                },
+                                onClick = { onSubmitSearch(task) },
                                 shape = RoundedCornerShape(99.dp),
                                 color = Color(0xFF10131C),
                                 border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.09f)),

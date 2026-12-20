@@ -96,7 +96,7 @@ class FfMusicUnitTest {
         )
         assertEquals(
             FfDetectionEvent.NoOp,
-            sm.onForegroundPackage(true, "com.aistudio.webnexus.qvxkrm", 8_000L)
+            sm.onForegroundPackage(true, "com.aistudio.naxoraweb.znkmtp", 8_000L)
         )
         assertTrue(sm.isCurrentlyInFreeFire)
 
@@ -267,7 +267,7 @@ class FfMusicUnitTest {
 
     @Test
     fun foregroundTracker_preservesFreeFireAcrossOemGameToolsAndSilentGameplay() {
-        val tracker = com.example.ffmusic.FfForegroundTracker("com.aistudio.webnexus.qvxkrm")
+        val tracker = com.example.ffmusic.FfForegroundTracker("com.aistudio.naxoraweb.znkmtp")
         val sm = com.example.ffmusic.FfDetectionStateMachine(closeGraceMs = 8_000L)
 
         // 1. Free Fire launches

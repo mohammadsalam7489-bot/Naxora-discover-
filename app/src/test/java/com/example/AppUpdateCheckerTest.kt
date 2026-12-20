@@ -84,4 +84,12 @@ class AppUpdateCheckerTest {
         val bumpedV2 = emptyV1.copy(patchVersion = 2, contentHash = "hash_v2")
         assertTrue(LiveOtaPatchService.isRemotePatchNewer(bumpedV2, stored = dynamicV1))
     }
+
+    @Test
+    fun `navigation tabs include Discover, FF Music, Scan Link, and Image Size cleanly`() {
+        val labels = com.example.ui.screens.AppNavTab.entries.map { it.label }
+        assertEquals(listOf("Discover", "FF Music", "Scan Link", "Image Size"), labels)
+        assertFalse(com.example.data.local.CatalogSeedData.popularTasks.contains("Scan SMS or Web Link"))
+        assertFalse(com.example.data.local.CatalogSeedData.popularTasks.contains("Resize Photo & PDF to KB"))
+    }
 }

@@ -18,6 +18,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
@@ -401,7 +402,7 @@ class FfMonitorService : Service() {
     }
 
     companion object {
-        const val ACTION_DISABLE_FF_MODE = "com.example.ffmusic.ACTION_DISABLE_FF_MODE"
+        const val ACTION_DISABLE_FF_MODE = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_DISABLE_FF_MODE"
         private const val POLL_INTERVAL_MS = 1_200L
         private const val INITIAL_LOOKBACK_MS = 120_000L
         private const val MAX_LOOKBACK_MS = 180_000L

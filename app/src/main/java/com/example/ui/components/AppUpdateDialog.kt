@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdateState
@@ -371,7 +372,7 @@ fun InAppOtaPatchBanner(
                     ) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Restart WebNexus Now", fontWeight = FontWeight.Bold)
+                        Text("Restart Naxora Web", fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -442,6 +443,11 @@ fun AppUpdateDialog(
                                 text = "Installed: v$currentVersion • Patch v$appliedPatchVersion",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary
+                            )
+                            Text(
+                                text = "Repo: ${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
                             )
                         }
                     }
@@ -541,7 +547,7 @@ fun AppUpdateDialog(
                             }
                             is OtaPatchState.ReadyToRestart -> {
                                 Text(
-                                    text = "Patch v${otaPatchState.patch.patchVersion} downloaded! Tap below to restart WebNexus cleanly with updated data.",
+                                    text = "Patch v${otaPatchState.patch.patchVersion} downloaded! Tap below to restart Naxora Web cleanly with updated data.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = VerifiedGreen
                                 )

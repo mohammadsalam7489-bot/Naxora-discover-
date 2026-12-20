@@ -58,7 +58,7 @@ sealed interface OtaPatchState {
 object LiveOtaPatchService {
 
     const val BUNDLED_PATCH_VERSION = 1
-    private const val PREFS_NAME = "webnexus_ota_patch_prefs"
+    private const val PREFS_NAME = "naxora_ota_patch_prefs"
     private const val KEY_PATCH_JSON = "applied_patch_json"
     private const val KEY_PATCH_HASH = "applied_patch_hash"
     private const val KEY_PATCH_VERSION = "applied_patch_version"
@@ -81,9 +81,9 @@ object LiveOtaPatchService {
         val cacheBucket = System.currentTimeMillis() / 60_000L
 
         val candidateUrls = listOf(
-            "https://raw.githubusercontent.com/$owner/$repo/main/public/webnexus_ota_patch.json?t=$cacheBucket",
-            "https://raw.githubusercontent.com/$owner/$repo/master/public/webnexus_ota_patch.json?t=$cacheBucket",
-            "https://github.com/$owner/$repo/releases/latest/download/webnexus_ota_patch.json"
+            "https://raw.githubusercontent.com/$owner/$repo/main/public/naxora_ota_patch.json?t=$cacheBucket",
+            "https://raw.githubusercontent.com/$owner/$repo/master/public/naxora_ota_patch.json?t=$cacheBucket",
+            "https://github.com/$owner/$repo/releases/latest/download/naxora_ota_patch.json"
         )
 
         var lastError: String? = null
@@ -91,7 +91,7 @@ object LiveOtaPatchService {
             try {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "WebNexus-OTA/${BuildConfig.VERSION_NAME}")
+                    .header("User-Agent", "NaxoraWeb-OTA/${BuildConfig.VERSION_NAME}")
                     .header("Cache-Control", "no-cache")
                     .get()
                     .build()
@@ -133,7 +133,7 @@ object LiveOtaPatchService {
         try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "WebNexus-OTA/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "NaxoraWeb-OTA/${BuildConfig.VERSION_NAME}")
                 .header("Cache-Control", "no-cache")
                 .get()
                 .build()
@@ -253,7 +253,7 @@ object LiveOtaPatchService {
         return try {
             val obj = JSONObject(rawJson)
             val version = obj.optInt("patchVersion", 1).coerceAtLeast(1)
-            val title = obj.optString("patchTitle").trim().ifBlank { "WebNexus Live Resource Patch v$version" }
+            val title = obj.optString("patchTitle").trim().ifBlank { "Naxora Web Live Resource Patch v$version" }
             val notes = obj.optString("releaseNotes").trim()
             val banner = obj.optString("announcementBanner").trim()
             val extraWebsites = parseWebsitesArray(obj.optJSONArray("extraWebsites"))
@@ -297,7 +297,7 @@ object LiveOtaPatchService {
                 domain = domain,
                 category = cat,
                 subcategory = w.optString("subcategory", "Live Update").ifBlank { "Live Update" },
-                description = w.optString("description", "Added via WebNexus live patch.").ifBlank { "Added via WebNexus live patch." },
+                description = w.optString("description", "Added via Naxora Web live patch.").ifBlank { "Added via Naxora Web live patch." },
                 features = parseStringArray(w.optJSONArray("features")).ifEmpty { listOf("Live Verified") },
                 pricing = pricing,
                 pricingNote = w.optString("pricingNote", "Free").ifBlank { "Free" },

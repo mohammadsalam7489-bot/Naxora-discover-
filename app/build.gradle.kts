@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.webnexus.qvxkrm"
+    applicationId = "com.aistudio.naxoraweb.znkmtp"
     minSdk = 24
     targetSdk = 36
     val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
@@ -24,8 +24,15 @@ android {
     versionCode = 1 + ciBuildNumber
     versionName = ciTagVersion ?: if (ciBuildNumber > 0) "1.0.$ciBuildNumber" else "1.0.0"
 
-    buildConfigField("String", "GITHUB_OWNER", "\"mohammadsalam7489-bot\"")
-    buildConfigField("String", "GITHUB_REPO", "\"Webnexus-\"")
+    val ciOwner = System.getenv("GITHUB_REPOSITORY_OWNER")
+      ?.takeIf { it.isNotBlank() }
+      ?: "mohammadsalam7489-bot"
+    val ciRepo = System.getenv("GITHUB_REPOSITORY")
+      ?.substringAfter("/")
+      ?.takeIf { it.isNotBlank() }
+      ?: "Naxora-Web"
+    buildConfigField("String", "GITHUB_OWNER", "\"$ciOwner\"")
+    buildConfigField("String", "GITHUB_REPO", "\"$ciRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -16,15 +16,35 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,12 +55,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -63,10 +88,18 @@ import com.example.ui.components.GovPortalRedirectDialog
 import com.example.ui.components.MidnightAtmosphereBackground
 import com.example.ui.components.WebNexusSplashOverlay
 import com.example.ui.components.WebsiteDetailSheet
+import com.example.ui.screens.AppNavTab
 import com.example.ui.screens.DirectoryScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ImageSizeTabScreen
+import com.example.ui.screens.ScanLinkTabScreen
 import com.example.ui.screens.SearchResultsScreen
-import com.example.ui.screens.ToolsScreen
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.ElectricCyanContainer
+import com.example.ui.theme.LuxuryHairline
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.VerifiedGreen
 import com.example.ui.theme.WebNexusTheme
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -151,8 +184,7 @@ fun WebNexusAppRoot(
     val searchUiState by viewModel.searchUiState.collectAsStateWithLifecycle()
     val isShowingResults by viewModel.isShowingResultsScreen.collectAsStateWithLifecycle()
     val isShowingDirectory by viewModel.isShowingDirectoryOverlay.collectAsStateWithLifecycle()
-    val isShowingTools by viewModel.isShowingToolsOverlay.collectAsStateWithLifecycle()
-    val selectedToolTab by viewModel.selectedToolTab.collectAsStateWithLifecycle()
+    val activeNavTab by viewModel.activeNavTab.collectAsStateWithLifecycle()
     val sharedToolText by viewModel.sharedToolText.collectAsStateWithLifecycle()
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val pricingFilter by viewModel.pricingFilter.collectAsStateWithLifecycle()
@@ -175,13 +207,12 @@ fun WebNexusAppRoot(
     val ffPrefs by FfMusicPreferencesStore.observe(context).collectAsStateWithLifecycle(
         initialValue = FfPreferencesState()
     )
-    var showFfMusicScreen by rememberSaveable { mutableStateOf(false) }
 
     var splashFinished by rememberSaveable { mutableStateOf(false) }
     var revealProgress by remember { mutableFloatStateOf(if (splashFinished) 1f else 0f) }
 
-    LaunchedEffect(Unit) {
-        AnalyticsTracker.logScreenView(context, "DISCOVER")
+    LaunchedEffect(activeNavTab) {
+        AnalyticsTracker.logScreenView(context, activeNavTab.name)
     }
 
     LaunchedEffect(ffPrefs.enabled) {
@@ -194,7 +225,7 @@ fun WebNexusAppRoot(
         if (openFfMusicNonce > 0) {
             splashFinished = true
             revealProgress = 1f
-            showFfMusicScreen = true
+            viewModel.selectNavTab(AppNavTab.FF_MUSIC)
         }
     }
 
@@ -291,100 +322,227 @@ fun WebNexusAppRoot(
                 Scaffold(
                     containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets.safeDrawing,
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    bottomBar = {
+                        if (!isWideScreen) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xEB0A0D16))
+                            ) {
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = LuxuryHairline
+                                )
+                                NavigationBar(
+                                    containerColor = Color.Transparent,
+                                    contentColor = TextPrimary,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = NavigationBarDefaults.windowInsets
+                                ) {
+                                    AppNavTab.entries.forEach { tab ->
+                                        val isSelected = activeNavTab == tab && !isShowingResults && !isShowingDirectory
+                                        NavigationBarItem(
+                                            selected = isSelected,
+                                            onClick = { viewModel.selectNavTab(tab) },
+                                            icon = {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (tab == AppNavTab.FF_MUSIC && ffPrefs.enabled) {
+                                                            Badge(
+                                                                containerColor = VerifiedGreen,
+                                                                modifier = Modifier.size(7.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = tab.label,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        fontSize = 10.5.sp
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            alwaysShowLabel = true,
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = ElectricCyan,
+                                                selectedTextColor = ElectricCyan,
+                                                indicatorColor = ElectricCyanContainer,
+                                                unselectedIconColor = TextMuted,
+                                                unselectedTextColor = TextMuted
+                                            ),
+                                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 ) { innerPadding ->
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        HomeScreen(
-                            searchQuery = searchQuery,
-                            catalogSites = catalogWebsites,
-                            websitePreviewUrls = websitePreviewUrls,
-                            isWideScreen = isWideScreen,
-                            currentAppVersion = viewModel.currentAppVersion,
-                            appUpdateState = appUpdateState,
-                            isUpdateBannerDismissed = isUpdateBannerDismissed,
-                            otaPatchState = otaPatchState,
-                            isOtaBannerDismissed = isOtaBannerDismissed,
-                            otaAnnouncementBanner = otaAnnouncementBanner,
-                            onCheckUpdatesClick = viewModel::openUpdateDialog,
-                            onUpdateNowClick = { update -> openUpdateDownload(update, false) },
-                            onOpenUpdateDetailsClick = viewModel::openUpdateDialog,
-                            onDismissUpdateBanner = viewModel::dismissUpdateBanner,
-                            onDownloadOtaPatch = viewModel::downloadAndApplyOtaPatch,
-                            onRestartAppForPatch = { LiveOtaPatchService.restartAppInPlace(context) },
-                            onDismissOtaBanner = viewModel::dismissOtaBanner,
-                            onQueryChange = viewModel::onSearchQueryChanged,
-                            onSubmitSearch = { q -> viewModel.submitSearch(q) },
-                            onVoiceSearchClick = launchVoiceSearch,
-                            onCategoryClick = {},
-                            onOpenAllDirectory = {
-                                viewModel.openDirectoryForCategory(null)
-                            },
-                            onOpenTools = { toolTab ->
-                                viewModel.openToolsOverlay(toolTab)
-                            },
-                            onOpenWebsite = openWebsiteInBrowser,
-                            onShowDetails = viewModel::openWebsiteDetails,
-                            isFfMusicEnabled = ffPrefs.enabled,
-                            onOpenFfMusic = { showFfMusicScreen = true }
-                        )
-
-                        // Fullscreen Overlays (Results, Full Directory, Safety Tools)
-                        AnimatedContent(
-                            targetState = Triple(isShowingResults, isShowingDirectory, isShowingTools),
-                            transitionSpec = {
-                                fadeIn(animationSpec = tween(220)) togetherWith
-                                    fadeOut(animationSpec = tween(180))
-                            },
-                            label = "overlay_navigation"
-                        ) { (showingResults, showingDirectory, showingTools) ->
-                            when {
-                                showingResults -> SearchResultsScreen(
-                                    searchQuery = searchQuery,
-                                    uiState = searchUiState,
-                                    sortOption = sortOption,
-                                    pricingFilter = pricingFilter,
-                                    applySortAndFilter = viewModel::applySortAndFilter,
-                                    onQueryChange = viewModel::onSearchQueryChanged,
-                                    onSubmitSearch = { q, force -> viewModel.submitSearch(q, force) },
-                                    onSortChange = viewModel::onSortOptionSelected,
-                                    onPricingFilterChange = viewModel::onPricingFilterSelected,
-                                    onOpenWebsite = openWebsiteInBrowser,
-                                    onShowDetails = viewModel::openWebsiteDetails,
-                                    onBack = viewModel::returnToHomeSearch,
-                                    onBrowseDirectory = {
-                                        viewModel.returnToHomeSearch()
-                                        viewModel.openDirectoryForCategory(null)
-                                    }
-                                )
-
-                                showingDirectory -> DirectoryScreen(
-                                    websites = filteredDirectory,
-                                    selectedCategory = selectedDirCategory,
-                                    filterQuery = directoryFilterQuery,
-                                    onSelectCategory = viewModel::selectDirectoryCategory,
-                                    onFilterQueryChange = viewModel::updateDirectoryFilter,
-                                    onOpenWebsite = openWebsiteInBrowser,
-                                    onShowDetails = viewModel::openWebsiteDetails,
-                                    onBack = viewModel::closeDirectoryOverlay
-                                )
-
-                                showingTools -> ToolsScreen(
-                                    initialTab = selectedToolTab,
-                                    sharedLinkText = sharedToolText,
-                                    onConsumeSharedLink = viewModel::consumeSharedToolText,
-                                    onOpenOfficialUrl = { url ->
-                                        if (!openExternalUrl(context, url)) {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(browserUnavailableMsg)
+                        if (isWideScreen) {
+                            NavigationRail(
+                                containerColor = Color(0xD90A0D16),
+                                contentColor = TextPrimary
+                            ) {
+                                AppNavTab.entries.forEach { tab ->
+                                    val isSelected = activeNavTab == tab && !isShowingResults && !isShowingDirectory
+                                    NavigationRailItem(
+                                        selected = isSelected,
+                                        onClick = { viewModel.selectNavTab(tab) },
+                                        icon = {
+                                            BadgedBox(
+                                                badge = {
+                                                    if (tab == AppNavTab.FF_MUSIC && ffPrefs.enabled) {
+                                                        Badge(
+                                                            containerColor = VerifiedGreen,
+                                                            modifier = Modifier.size(7.dp)
+                                                        )
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = tab.label,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
                                             }
+                                        },
+                                        label = {
+                                            Text(
+                                                text = tab.label,
+                                                maxLines = 1,
+                                                fontSize = 11.sp
+                                            )
+                                        },
+                                        colors = NavigationRailItemDefaults.colors(
+                                            selectedIconColor = ElectricCyan,
+                                            selectedTextColor = ElectricCyan,
+                                            indicatorColor = ElectricCyanContainer,
+                                            unselectedIconColor = TextMuted,
+                                            unselectedTextColor = TextMuted
+                                        ),
+                                        modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            VerticalDivider(
+                                thickness = 0.75.dp,
+                                color = LuxuryHairline,
+                                modifier = Modifier.fillMaxHeight()
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        ) {
+                            AnimatedContent(
+                                targetState = Triple(activeNavTab, isShowingResults, isShowingDirectory),
+                                transitionSpec = {
+                                    fadeIn(animationSpec = tween(200)) togetherWith
+                                        fadeOut(animationSpec = tween(160))
+                                },
+                                label = "main_tab_navigation"
+                            ) { (tab, showingResults, showingDirectory) ->
+                                when {
+                                    showingResults -> SearchResultsScreen(
+                                        searchQuery = searchQuery,
+                                        uiState = searchUiState,
+                                        sortOption = sortOption,
+                                        pricingFilter = pricingFilter,
+                                        applySortAndFilter = viewModel::applySortAndFilter,
+                                        onQueryChange = viewModel::onSearchQueryChanged,
+                                        onSubmitSearch = { q, force -> viewModel.submitSearch(q, force) },
+                                        onSortChange = viewModel::onSortOptionSelected,
+                                        onPricingFilterChange = viewModel::onPricingFilterSelected,
+                                        onOpenWebsite = openWebsiteInBrowser,
+                                        onShowDetails = viewModel::openWebsiteDetails,
+                                        onBack = viewModel::returnToHomeSearch,
+                                        onBrowseDirectory = {
+                                            viewModel.returnToHomeSearch()
+                                            viewModel.openDirectoryForCategory(null)
                                         }
-                                    },
-                                    onBack = viewModel::closeToolsOverlay
-                                )
+                                    )
+
+                                    showingDirectory -> DirectoryScreen(
+                                        websites = filteredDirectory,
+                                        selectedCategory = selectedDirCategory,
+                                        filterQuery = directoryFilterQuery,
+                                        onSelectCategory = viewModel::selectDirectoryCategory,
+                                        onFilterQueryChange = viewModel::updateDirectoryFilter,
+                                        onOpenWebsite = openWebsiteInBrowser,
+                                        onShowDetails = viewModel::openWebsiteDetails,
+                                        onBack = viewModel::closeDirectoryOverlay
+                                    )
+
+                                    tab == AppNavTab.FF_MUSIC -> FfMusicSettingsScreen(
+                                        onBack = { viewModel.selectNavTab(AppNavTab.DISCOVER) },
+                                        embeddedInTab = true
+                                    )
+
+                                    tab == AppNavTab.SCAN_LINK -> ScanLinkTabScreen(
+                                        sharedLinkText = sharedToolText,
+                                        onConsumeSharedLink = viewModel::consumeSharedToolText,
+                                        onOpenOfficialUrl = { url ->
+                                            if (!openExternalUrl(context, url)) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(browserUnavailableMsg)
+                                                }
+                                            }
+                                        },
+                                        onBackToDiscover = { viewModel.selectNavTab(AppNavTab.DISCOVER) }
+                                    )
+
+                                    tab == AppNavTab.IMAGE_SIZE -> ImageSizeTabScreen(
+                                        onBackToDiscover = { viewModel.selectNavTab(AppNavTab.DISCOVER) }
+                                    )
+
+                                    else -> HomeScreen(
+                                        searchQuery = searchQuery,
+                                        catalogSites = catalogWebsites,
+                                        websitePreviewUrls = websitePreviewUrls,
+                                        isWideScreen = isWideScreen,
+                                        currentAppVersion = viewModel.currentAppVersion,
+                                        appUpdateState = appUpdateState,
+                                        isUpdateBannerDismissed = isUpdateBannerDismissed,
+                                        otaPatchState = otaPatchState,
+                                        isOtaBannerDismissed = isOtaBannerDismissed,
+                                        otaAnnouncementBanner = otaAnnouncementBanner,
+                                        onCheckUpdatesClick = viewModel::openUpdateDialog,
+                                        onUpdateNowClick = { update -> openUpdateDownload(update, false) },
+                                        onOpenUpdateDetailsClick = viewModel::openUpdateDialog,
+                                        onDismissUpdateBanner = viewModel::dismissUpdateBanner,
+                                        onDownloadOtaPatch = viewModel::downloadAndApplyOtaPatch,
+                                        onRestartAppForPatch = { LiveOtaPatchService.restartAppInPlace(context) },
+                                        onDismissOtaBanner = viewModel::dismissOtaBanner,
+                                        onQueryChange = viewModel::onSearchQueryChanged,
+                                        onSubmitSearch = { q -> viewModel.submitSearch(q) },
+                                        onVoiceSearchClick = launchVoiceSearch,
+                                        onCategoryClick = {},
+                                        onOpenAllDirectory = {
+                                            viewModel.openDirectoryForCategory(null)
+                                        },
+                                        onOpenWebsite = openWebsiteInBrowser,
+                                        onShowDetails = viewModel::openWebsiteDetails
+                                    )
+                                }
                             }
                         }
                     }
@@ -427,12 +585,6 @@ fun WebNexusAppRoot(
                 onOpenReleasePage = { update -> openUpdateDownload(update, true) },
                 onRetryCheck = { viewModel.checkForUpdates(manual = true) },
                 onDismiss = viewModel::dismissUpdateDialog
-            )
-        }
-
-        if (showFfMusicScreen) {
-            FfMusicSettingsScreen(
-                onBack = { showFfMusicScreen = false }
             )
         }
 

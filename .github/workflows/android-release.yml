@@ -1,4 +1,4 @@
-name: Build & Release WebNexus APK
+name: Build & Release Naxora Web APK
 
 on:
   push:
@@ -81,8 +81,8 @@ jobs:
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "Auto-provisioning app/google-services.json for CI release build"
-            echo "ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiNjU3Mjg5MjcxMDExIiwKICAgICJwcm9qZWN0X2lkIjogImdlbi1sYW5nLWNsaWVudC0wODY5MzQ5NDQyIiwKICAgICJzdG9yYWdlX2J1Y2tldCI6ICJnZW4tbGFuZy1jbGllbnQtMDg2OTM0OTQ0Mi5maXJlYmFzZXN0b3JhZ2UuYXBwIgogIH0sCiAgImNsaWVudCI6IFsKICAgIHsKICAgICAgImNsaWVudF9pbmZvIjogewogICAgICAgICJtb2JpbGVzZGtfYXBwX2lkIjogIjE6NjU3Mjg5MjcxMDExOmFuZHJvaWQ6YzE0ZDViYzI2Y2ZlYmY3YjM4OTdkNiIsCiAgICAgICAgImFuZHJvaWRfY2xpZW50X2luZm8iOiB7CiAgICAgICAgICAicGFja2FnZV9uYW1lIjogImNvbS5haXN0dWRpby53ZWJuZXh1cy5xdnhrcm0iCiAgICAgICAgfQogICAgICB9LAogICAgICAib2F1dGhfY2xpZW50IjogWwogICAgICAgIHsKICAgICAgICAgICJjbGllbnRfaWQiOiAiNjU3Mjg5MjcxMDExLWE5OG12cDRlMHVuMXZtcm00bzMzdmxnbHJycjYxdnNwLmFwcHMuZ29vZ2xldXNlcmNvbnRlbnQuY29tIiwKICAgICAgICAgICJjbGllbnRfdHlwZSI6IDEsCiAgICAgICAgICAiYW5kcm9pZF9pbmZvIjogewogICAgICAgICAgICAicGFja2FnZV9uYW1lIjogImNvbS5haXN0dWRpby53ZWJuZXh1cy5xdnhrcm0iLAogICAgICAgICAgICAiY2VydGlmaWNhdGVfaGFzaCI6ICIxZTAzYmZmNDg3ZDMzNDc4YjAxODJiN2ZlYmFmNTQ1MDM4N2Y4OTIzIgogICAgICAgICAgfQogICAgICAgIH0sCiAgICAgICAgewogICAgICAgICAgImNsaWVudF9pZCI6ICI2NTcyODkyNzEwMTEtaGRjcG5rMXFqbGY2YXNuM200bXEydHVvYmZkY2JrY24uYXBwcy5nb29nbGV1c2VyY29udGVudC5jb20iLAogICAgICAgICAgImNsaWVudF90eXBlIjogMwogICAgICAgIH0KICAgICAgXSwKICAgICAgImFwaV9rZXkiOiBbCiAgICAgICAgewogICAgICAgICAgImN1cnJlbnRfa2V5IjogIkFJemFTeUFaQ0JVRGlERzBIeVdwQUtQR1FDbFdlZmNLTWE2MjhpQSIKICAgICAgICB9CiAgICAgIF0sCiAgICAgICJzZXJ2aWNlcyI6IHsKICAgICAgICAiYXBwaW52aXRlX3NlcnZpY2UiOiB7CiAgICAgICAgICAib3RoZXJfcGxhdGZvcm1fb2F1dGhfY2xpZW50IjogWwogICAgICAgICAgICB7CiAgICAgICAgICAgICAgImNsaWVudF9pZCI6ICI2NTcyODkyNzEwMTEtaGRjcG5rMXFqbGY2YXNuM200bXEydHVvYmZkY2JrY24uYXBwcy5nb29nbGV1c2VyY29udGVudC5jb20iLAogICAgICAgICAgICAgICJjbGllbnRfdHlwZSI6IDMKICAgICAgICAgICAgfQogICAgICAgICAgXQogICAgICAgIH0KICAgICAgfQogICAgfQogIF0sCiAgImNvbmZpZ3VyYXRpb25fdmVyc2lvbiI6ICIxIgp9" | base64 -d > app/google-services.json
+            echo "Error: app/google-services.json is missing. Commit app/google-services.json or set GOOGLE_SERVICES_JSON_BASE64 secret."
+            exit 1
           fi
 
       - name: Run unit tests
@@ -97,7 +97,7 @@ jobs:
           BUILD_NUM="${{ github.run_number }}"
           TIMESTAMP="$(date -u +%Y%m%d%H%M%S)"
           RELEASE_TAG="v1.0.${BUILD_NUM}-${TIMESTAMP}"
-          APK_NAME="WebNexus-${RELEASE_TAG}.apk"
+          APK_NAME="NaxoraWeb-${RELEASE_TAG}.apk"
 
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk "release-assets/${APK_NAME}"
@@ -118,12 +118,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.package_apk.outputs.release_tag }}
-          name: WebNexus ${{ steps.package_apk.outputs.release_tag }}
+          name: Naxora Web ${{ steps.package_apk.outputs.release_tag }}
           body: |
-            Automated APK build for WebNexus (${{ steps.package_apk.outputs.release_tag }}).
+            Automated APK build for Naxora Web (${{ steps.package_apk.outputs.release_tag }}).
             Download and install `${{ steps.package_apk.outputs.apk_name }}` from Assets below.
           generate_release_notes: true
           make_latest: true
           files: |
             ${{ steps.package_apk.outputs.apk_path }}
-            public/webnexus_ota_patch.json
+            public/naxora_ota_patch.json

@@ -8,8 +8,6 @@ import com.example.model.WebsiteEntry
 object CatalogSeedData {
 
     val popularTasks: List<String> = listOf(
-        "Scan SMS or Web Link",
-        "Resize Photo & PDF to KB",
         "Apply or update PAN card",
         "Remove background from a photo",
         "Find where a movie is streaming",

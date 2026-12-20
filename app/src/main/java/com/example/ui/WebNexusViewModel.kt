@@ -21,6 +21,7 @@ import com.example.model.SortOption
 import com.example.model.TrustStatus
 import com.example.model.WebsiteCategory
 import com.example.model.WebsiteEntry
+import com.example.ui.screens.AppNavTab
 import com.example.ui.screens.DeviceToolTab
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,6 +127,9 @@ class WebNexusViewModel(application: Application) : AndroidViewModel(application
 
     private val _isShowingToolsOverlay = MutableStateFlow(false)
     val isShowingToolsOverlay: StateFlow<Boolean> = _isShowingToolsOverlay.asStateFlow()
+
+    private val _activeNavTab = MutableStateFlow(AppNavTab.DISCOVER)
+    val activeNavTab: StateFlow<AppNavTab> = _activeNavTab.asStateFlow()
 
     private val _selectedToolTab = MutableStateFlow(DeviceToolTab.SCAM_CHECKER)
     val selectedToolTab: StateFlow<DeviceToolTab> = _selectedToolTab.asStateFlow()
@@ -420,16 +424,26 @@ class WebNexusViewModel(application: Application) : AndroidViewModel(application
         _isShowingDirectoryOverlay.value = false
     }
 
-    fun openToolsOverlay(tab: DeviceToolTab = DeviceToolTab.SCAM_CHECKER) {
-        _selectedToolTab.value = tab
+    fun selectNavTab(tab: AppNavTab) {
+        _activeNavTab.value = tab
         _isShowingDirectoryOverlay.value = false
         _isShowingResultsScreen.value = false
-        _isShowingToolsOverlay.value = true
+        _isShowingToolsOverlay.value = false
+    }
+
+    fun openToolsOverlay(tab: DeviceToolTab = DeviceToolTab.SCAM_CHECKER) {
+        _selectedToolTab.value = tab
+        selectNavTab(
+            when (tab) {
+                DeviceToolTab.SCAM_CHECKER -> AppNavTab.SCAN_LINK
+                DeviceToolTab.PHOTO_COMPRESSOR -> AppNavTab.IMAGE_SIZE
+            }
+        )
     }
 
     fun openLinkInspectorWithText(text: String) {
         _sharedToolText.value = text
-        openToolsOverlay(DeviceToolTab.SCAM_CHECKER)
+        selectNavTab(AppNavTab.SCAN_LINK)
     }
 
     fun consumeSharedToolText() {

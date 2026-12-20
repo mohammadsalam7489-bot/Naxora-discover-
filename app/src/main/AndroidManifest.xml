@@ -92,7 +92,7 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="com.example.ffmusic.ACTION_NOT_NOW" />
+                <action android:name="${applicationId}.ffmusic.ACTION_NOT_NOW" />
             </intent-filter>
         </receiver>
     </application>

@@ -119,6 +119,7 @@ import kotlin.math.roundToInt
 @Composable
 fun FfMusicSettingsScreen(
     onBack: () -> Unit,
+    embeddedInTab: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -252,32 +253,41 @@ fun FfMusicSettingsScreen(
         else -> ElectricCyan
     }
 
-    Box(
-        modifier = modifier
+    val containerModifier = if (embeddedInTab) {
+        modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+            .testTag("ff_music_settings_screen")
+    } else {
+        modifier
             .fillMaxSize()
             .background(MidnightBg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("ff_music_settings_screen")
-    ) {
+    }
+
+    Box(modifier = containerModifier) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    .padding(horizontal = if (embeddedInTab) 16.dp else 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("ff_music_back_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = TextPrimary
-                    )
+                if (!embeddedInTab) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("ff_music_back_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = TextPrimary
+                        )
+                    }
                 }
                 Image(
                     painter = painterResource(id = R.drawable.noxora_icon_art),

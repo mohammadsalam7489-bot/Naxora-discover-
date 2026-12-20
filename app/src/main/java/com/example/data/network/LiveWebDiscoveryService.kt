@@ -2,6 +2,7 @@ package com.example.data.network
 
 import android.net.Uri
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.ai.AiDiscoveredSiteRaw
 import com.example.data.ai.AiWebsiteSearchService
 import com.example.model.TrustStatus
@@ -336,7 +337,7 @@ class LiveWebDiscoveryService(
                 .url(url)
                 .header(
                     "User-Agent",
-                    "WebNexusAndroid/1.0 (https://github.com/mohammadsalam7489-bot/Webnexus-)"
+                    "NaxoraWebAndroid/${BuildConfig.VERSION_NAME} (https://github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO})"
                 )
                 .header("Accept", "application/json")
                 .get()
