@@ -30,7 +30,7 @@ android {
     val ciRepo = System.getenv("GITHUB_REPOSITORY")
       ?.substringAfter("/")
       ?.takeIf { it.isNotBlank() }
-      ?: "Naxora-Web"
+      ?: "Naxora-discover-"
     buildConfigField("String", "GITHUB_OWNER", "\"$ciOwner\"")
     buildConfigField("String", "GITHUB_REPO", "\"$ciRepo\"")
 

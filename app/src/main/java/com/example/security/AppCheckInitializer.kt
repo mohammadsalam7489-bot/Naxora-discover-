@@ -55,11 +55,11 @@ fun ensureFirebaseInitialized(context: Context): Boolean {
             if (app != null) return true
 
             val options = FirebaseOptions.Builder()
-                .setApplicationId("1:657289271011:android:c14d5bc26cfebf7b3897d6")
-                .setApiKey("AIzaSyAZCBUDiDG0HyWpAKPGQClWefcKMa628iA")
-                .setProjectId("gen-lang-client-0869349442")
-                .setGcmSenderId("657289271011")
-                .setStorageBucket("gen-lang-client-0869349442.firebasestorage.app")
+                .setApplicationId("1:529160179465:android:f0d4d873ea41a9491a4dd8")
+                .setApiKey("AIzaSyB7jtipYkU3soi_6J0NM0G1ys4xaKsIgvw")
+                .setProjectId("gen-lang-client-0281277911")
+                .setGcmSenderId("529160179465")
+                .setStorageBucket("gen-lang-client-0281277911.firebasestorage.app")
                 .build()
             FirebaseApp.initializeApp(context.applicationContext, options)
         }

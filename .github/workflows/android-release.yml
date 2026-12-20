@@ -81,8 +81,7 @@ jobs:
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "Error: app/google-services.json is missing. Commit app/google-services.json or set GOOGLE_SERVICES_JSON_BASE64 secret."
-            exit 1
+            echo "::warning::app/google-services.json not found in repo or secrets; building with MissingGoogleServicesStrategy.WARN and runtime FirebaseOptions fallback."
           fi
 
       - name: Run unit tests
