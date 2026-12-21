@@ -69,6 +69,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     private val refreshedOnceTrackIds = mutableSetOf<String>()
     private var latestVisionState = FfLiveVisionBus.state.value
     private var hasAutoPromptedVisionThisSession = false
+    private var lastKnownOverlayPermission = true
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -210,12 +211,21 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             }
         }
 
+        lastKnownOverlayPermission = FfPermissionHelper.hasOverlayPermission(this)
         progressJob = scope.launch {
             while (isActive) {
                 if (isSessionActive) {
+                    val hasOverlayNow = FfPermissionHelper.hasOverlayPermission(applicationContext)
+                    val overlayPermChanged = hasOverlayNow != lastKnownOverlayPermission
+                    lastKnownOverlayPermission = hasOverlayNow
+                    if (overlayPermChanged && hasOverlayNow &&
+                        statusMessage?.contains("Display over other apps", ignoreCase = true) == true
+                    ) {
+                        statusMessage = null
+                    }
                     val includePos = exoPlayer?.isPlaying == true
-                    if (includePos) {
-                        publishStateAndRefreshUi(includeNotification = false)
+                    if (includePos || overlayPermChanged) {
+                        publishStateAndRefreshUi(includeNotification = overlayPermChanged)
                     } else {
                         floatingController?.showOrUpdate(currentPrefs, buildCurrentSnapshot())
                     }
@@ -242,12 +252,18 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                     consecutiveFailures = 0
                     refreshedOnceTrackIds.clear()
                     if (prefs.isIconHidden) {
+                        currentPrefs = currentPrefs.copy(isIconHidden = false)
                         FfMusicPreferencesStore.setIconHidden(applicationContext, false)
                     }
+                    val hasOverlay = FfPermissionHelper.hasOverlayPermission(applicationContext)
+                    lastKnownOverlayPermission = hasOverlay
                     if (!showOverlayOnly) {
                         val targetIdx = resolveStartIndex(trackId)
                         playTrackAt(targetIdx, forceRefreshOnline = false)
-                        if (prefs.autoVisionOnFfLaunch &&
+                        if (!hasOverlay) {
+                            statusMessage = "Allow Display over other apps to show N icon & Pro HUD"
+                            publishStateAndRefreshUi()
+                        } else if (prefs.autoVisionOnFfLaunch &&
                             !FfLiveVisionBus.state.value.isActive &&
                             !FfLiveVisionBus.consentDeclinedThisSession &&
                             FfMusicRuntimeBus.snapshot.value.freeFireDetected &&
@@ -260,7 +276,11 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                             }
                         }
                     } else {
-                        statusMessage = "Floating icon preview"
+                        statusMessage = if (hasOverlay) {
+                            "Floating icon preview"
+                        } else {
+                            "Allow Display over other apps to show N icon & Pro HUD"
+                        }
                         publishStateAndRefreshUi()
                     }
                 }
@@ -273,6 +293,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             ACTION_HIDE_ICON -> onHideRequested()
             ACTION_SHOW_ICON -> {
                 scope.launch {
+                    currentPrefs = currentPrefs.copy(isIconHidden = false)
                     FfMusicPreferencesStore.setIconHidden(applicationContext, false)
                     if (isSessionActive) publishStateAndRefreshUi()
                 }
@@ -856,7 +877,9 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             ?: fullLibrary.getOrNull(currentTrackIndex)
         val dur = player?.duration?.takeIf { it > 0L } ?: activeTrack?.durationMillis ?: 0L
         val pos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val isVisible = isSessionActive && !currentPrefs.isIconHidden && FfPermissionHelper.hasOverlayPermission(this)
+        val hasOverlay = FfPermissionHelper.hasOverlayPermission(this)
+        val attachError = floatingController?.getOverlayError()
+        val isVisible = isSessionActive && !currentPrefs.isIconHidden && hasOverlay && attachError == null
         return FfPlaybackSnapshot(
             sessionActive = isSessionActive,
             isPlaying = player?.isPlaying == true,
@@ -871,7 +894,10 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             linkedTrackCount = fullLibrary.count { it.isPlayable },
             totalTrackCount = fullLibrary.size,
             freeFireDetected = FfMusicRuntimeBus.snapshot.value.freeFireDetected,
-            detectedPackage = FfMusicRuntimeBus.snapshot.value.detectedPackage
+            detectedPackage = FfMusicRuntimeBus.snapshot.value.detectedPackage,
+            monitorServiceRunning = FfMusicRuntimeBus.snapshot.value.monitorServiceRunning,
+            hasOverlayPermission = hasOverlay,
+            overlayAttachError = attachError
         )
     }
 
@@ -921,14 +947,25 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val title = if (!snapshot.hasOverlayPermission) {
+            "Action Needed: Allow Overlay"
+        } else {
+            snapshot.currentTrack?.title ?: "Naxora FF Music"
+        }
+        val body = when {
+            !snapshot.hasOverlayPermission ->
+                "Tap Allow Overlay to show the floating N icon & Pro HUD in Free Fire"
+            !snapshot.overlayAttachError.isNullOrBlank() ->
+                "Overlay blocked: ${snapshot.overlayAttachError}"
+            else -> snapshot.statusMessage
+                ?: snapshot.currentTrack?.displayArtist
+                ?: "${snapshot.totalTrackCount} FF tracks ready"
+        }
+
         val builder = NotificationCompat.Builder(this, FfMusicRuntimeBus.CHANNEL_PLAYBACK_ID)
             .setSmallIcon(R.drawable.ic_music_note)
-            .setContentTitle(snapshot.currentTrack?.title ?: "Naxora FF Music")
-            .setContentText(
-                snapshot.statusMessage
-                    ?: snapshot.currentTrack?.displayArtist
-                    ?: "${snapshot.totalTrackCount} FF tracks ready"
-            )
+            .setContentTitle(title)
+            .setContentText(body)
             .setContentIntent(openPending)
             .setOngoing(true)
             .setSilent(true)
@@ -942,7 +979,15 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             )
             .addAction(0, "Next", servicePendingIntent(ACTION_NEXT, REQ_NEXT))
 
-        if (currentPrefs.isIconHidden) {
+        if (!snapshot.hasOverlayPermission) {
+            val allowPi = PendingIntent.getActivity(
+                this,
+                REQ_ALLOW_OVERLAY,
+                FfPermissionHelper.buildOverlayPermissionIntent(this),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Allow Overlay", allowPi)
+        } else if (currentPrefs.isIconHidden) {
             builder.addAction(0, "Show Icon", servicePendingIntent(ACTION_SHOW_ICON, REQ_ICON))
         } else {
             builder.addAction(0, "Stop", servicePendingIntent(ACTION_STOP_FF_SESSION, REQ_STOP))
@@ -997,6 +1042,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         private const val REQ_NEXT = 7304
         private const val REQ_ICON = 7305
         private const val REQ_STOP = 7306
+        private const val REQ_ALLOW_OVERLAY = 7307
 
         fun startMusic(
             context: Context,

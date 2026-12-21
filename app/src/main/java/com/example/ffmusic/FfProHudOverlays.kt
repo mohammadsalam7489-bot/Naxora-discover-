@@ -67,6 +67,10 @@ class FfProHudOverlays(
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
+    var lastAttachError: String? = null
+        private set
+
     // 1. Crosshair window
     private var crosshairView: CrosshairCanvasView? = null
     private var crosshairParams: WindowManager.LayoutParams? = null
@@ -239,10 +243,15 @@ class FfProHudOverlays(
         visionState: FfLiveVisionState,
         isLandscape: Boolean
     ): Boolean {
-        if (!prefs.matchOnlyHud) return true
-        if (!isLandscape) return false
-        if (visionState.isActive) return visionState.inMatch
-        return FfMusicRuntimeBus.snapshot.value.freeFireDetected && FfLiveVisionBus.consentDeclinedThisSession
+        val snap = FfMusicRuntimeBus.snapshot.value
+        return shouldShowCombatOverlays(
+            matchOnlyHud = prefs.matchOnlyHud,
+            isLandscape = isLandscape,
+            visionActive = visionState.isActive,
+            visionInMatch = visionState.inMatch,
+            freeFireDetected = snap.freeFireDetected,
+            sessionActive = snap.sessionActive
+        )
     }
 
     private fun resolveEffectivePlayStyle(
@@ -390,6 +399,26 @@ class FfProHudOverlays(
         }
     }
 
+    private fun safeAddView(label: String, view: View, params: WindowManager.LayoutParams): Boolean {
+        return try {
+            windowManager.addView(view, params)
+            val attached = view.parent != null
+            if (attached) {
+                lastAttachError = null
+            } else {
+                lastAttachError = "$label detached by system"
+                FfMusicRuntimeBus.update { it.copy(overlayAttachError = lastAttachError) }
+            }
+            attached
+        } catch (e: Exception) {
+            val detail = "$label: ${e.javaClass.simpleName} (${e.message ?: "blocked"})"
+            android.util.Log.e("FfProHudOverlays", "Failed to add $detail", e)
+            lastAttachError = detail
+            FfMusicRuntimeBus.update { it.copy(overlayAttachError = detail) }
+            false
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 1. Custom Sniper & MIL-Rangefinder Crosshair
     // -------------------------------------------------------------------------
@@ -400,7 +429,8 @@ class FfProHudOverlays(
             else -> (prefs.crosshairSizeDp + 18).coerceIn(28, 56)
         }
         val boxPx = dp(baseBox)
-        if (!isCrosshairAttached || crosshairView == null) {
+        if (!isCrosshairAttached || crosshairView == null || crosshairView?.parent == null) {
+            if (isCrosshairAttached) hideCrosshair()
             val view = CrosshairCanvasView(context).apply {
                 updateStyle(prefs.crosshairStyle, prefs.crosshairAccent.colorHex.toInt(), prefs.crosshairSizeDp)
                 updateLiveVision(latestVisionState)
@@ -418,10 +448,7 @@ class FfProHudOverlays(
                 gravity = Gravity.CENTER
                 applyCutoutShortEdges()
             }
-            val ok = runCatching {
-                windowManager.addView(view, params)
-                true
-            }.getOrDefault(false)
+            val ok = safeAddView("Crosshair", view, params)
             if (ok) {
                 crosshairView = view
                 crosshairParams = params
@@ -458,7 +485,8 @@ class FfProHudOverlays(
     @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateTelemetry(prefs: FfPreferencesState) {
         val accent = prefs.iconAccent.colorHex.toInt()
-        if (!isTelemetryAttached || telemetryView == null) {
+        if (!isTelemetryAttached || telemetryView == null || telemetryView?.parent == null) {
+            if (isTelemetryAttached) hideTelemetryOnly()
             val pill = TextView(context).apply {
                 textSize = 10.5f
                 typeface = Typeface.MONOSPACE
@@ -518,10 +546,7 @@ class FfProHudOverlays(
                 }
             }
 
-            val ok = runCatching {
-                windowManager.addView(pill, params)
-                true
-            }.getOrDefault(false)
+            val ok = safeAddView("Telemetry HUD", pill, params)
 
             if (ok) {
                 telemetryView = pill
@@ -777,7 +802,8 @@ class FfProHudOverlays(
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         val finalFlags = if (unlocked) baseFlags else (baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
 
-        if (!isDragArcAttached || dragArcContainer == null || dragArcView == null) {
+        if (!isDragArcAttached || dragArcContainer == null || dragArcContainer?.parent == null || dragArcView == null) {
+            if (isDragArcAttached) hideDragArc()
             val canvasView = DragArcCanvasView(context).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -891,10 +917,7 @@ class FfProHudOverlays(
                 }
             }
 
-            val ok = runCatching {
-                windowManager.addView(container, params)
-                true
-            }.getOrDefault(false)
+            val ok = safeAddView("Drag Arc", container, params)
             if (ok) {
                 dragArcContainer = container
                 dragArcLockPill = lockPill
@@ -984,7 +1007,8 @@ class FfProHudOverlays(
         } else {
             prefs.targetMovement
         }
-        if (!isDirPillAttached || dirPillView == null) {
+        if (!isDirPillAttached || dirPillView == null || dirPillView?.parent == null) {
+            if (isDirPillAttached) hideDirPill()
             val btnMap = linkedMapOf<FfTargetMovement, TextView>()
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1075,10 +1099,7 @@ class FfProHudOverlays(
                 row.addView(btn)
             }
 
-            val ok = runCatching {
-                windowManager.addView(row, params)
-                true
-            }.getOrDefault(false)
+            val ok = safeAddView("Direction Pill", row, params)
             if (ok) {
                 dirPillView = row
                 dirPillButtons = btnMap
@@ -1179,7 +1200,8 @@ class FfProHudOverlays(
     @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateCooldown(prefs: FfPreferencesState) {
         cooldownPresetSec = prefs.cooldownPresetSec.coerceIn(10, 120)
-        if (!isCooldownAttached || cooldownView == null) {
+        if (!isCooldownAttached || cooldownView == null || cooldownView?.parent == null) {
+            if (isCooldownAttached) hideCooldown()
             val pill = TextView(context).apply {
                 textSize = 10.5f
                 typeface = Typeface.MONOSPACE
@@ -1240,10 +1262,7 @@ class FfProHudOverlays(
                 }
             }
 
-            val ok = runCatching {
-                windowManager.addView(pill, params)
-                true
-            }.getOrDefault(false)
+            val ok = safeAddView("Cooldown Timer", pill, params)
             if (ok) {
                 cooldownView = pill
                 cooldownParams = params
@@ -1482,10 +1501,7 @@ class FfProHudOverlays(
             applyCutoutShortEdges()
         }
 
-        val added = runCatching {
-            windowManager.addView(card, params)
-            true
-        }.getOrDefault(false)
+        val added = safeAddView("Match Report", card, params)
         if (added) {
             matchReportView = card
             matchReportParams = params
@@ -2342,6 +2358,22 @@ class FfProHudOverlays(
             }
             canvas.drawPath(p, rayPaint)
             canvas.restore()
+        }
+    }
+
+    companion object {
+        fun shouldShowCombatOverlays(
+            matchOnlyHud: Boolean,
+            isLandscape: Boolean,
+            visionActive: Boolean,
+            visionInMatch: Boolean,
+            freeFireDetected: Boolean,
+            sessionActive: Boolean
+        ): Boolean {
+            if (!matchOnlyHud) return true
+            if (!isLandscape) return false
+            if (visionActive) return visionInMatch
+            return freeFireDetected || sessionActive
         }
     }
 }

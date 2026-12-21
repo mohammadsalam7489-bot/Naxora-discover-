@@ -160,6 +160,7 @@ fun FfMusicSettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val updated = FfPermissionHelper.checkStatus(context)
                 permStatus = updated
+                FfMusicRuntimeBus.update { it.copy(hasOverlayPermission = updated.hasOverlayPermission) }
                 if (prefs.enabled && updated.hasUsageAccess) {
                     FfMonitorService.startSafely(context)
                 }
@@ -524,6 +525,170 @@ fun FfMusicSettingsScreen(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (!permStatus.hasOverlayPermission) {
+                    item(key = "ff_overlay_missing_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = ErrorCoral.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ErrorCoral.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ff_overlay_missing_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Layers,
+                                        contentDescription = "Overlay permission required",
+                                        tint = ErrorCoral,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Floating Icon & Pro HUD Blocked",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = TextPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "Display over other apps is OFF (Android/Realme often resets it after reinstalling). Allow it so the N bubble and Pro HUD appear over Free Fire.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                Button(
+                                    onClick = { FfPermissionHelper.openOverlayPermissionSettings(context) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ErrorCoral,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("ff_alert_allow_overlay_btn")
+                                ) {
+                                    Text("Allow Overlay Now", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                                Text(
+                                    text = "Realme/ColorOS tip: In Game Assistant, keep Focus Mode OFF or allow floating windows over games.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                    }
+                } else if (!runtime.overlayAttachError.isNullOrBlank()) {
+                    item(key = "ff_overlay_error_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = UnverifiedAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, UnverifiedAmber.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ff_overlay_error_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Overlay Blocked by System",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = UnverifiedAmber
+                                )
+                                Text(
+                                    text = runtime.overlayAttachError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            FfMusicPlaybackService.startMusic(
+                                                context,
+                                                previewOverlayOnly = !runtime.sessionActive
+                                            )
+                                            bannerFeedback = "Retrying floating icon & Pro HUD…"
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = UnverifiedAmber,
+                                            contentColor = TextOnAccent
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ff_alert_retry_overlay_btn")
+                                    ) {
+                                        Text("Retry Icon", fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { FfPermissionHelper.openOverlayPermissionSettings(context) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ff_alert_review_overlay_btn")
+                                    ) {
+                                        Text("Overlay Settings", fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (prefs.isIconHidden && runtime.sessionActive) {
+                    item(key = "ff_icon_hidden_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ElectricCyan.copy(alpha = 0.12f),
+                            border = BorderStroke(0.9.dp, ElectricCyan.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ff_icon_hidden_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Floating N icon is currently hidden.",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        FfMusicPlaybackService.sendAction(
+                                            context,
+                                            FfMusicPlaybackService.ACTION_SHOW_ICON
+                                        )
+                                        bannerFeedback = "Floating N icon restored."
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricCyan,
+                                        contentColor = TextOnAccent
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("ff_alert_unhide_icon_btn")
+                                ) {
+                                    Text("Unhide Icon", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
                             }
                         }
                     }

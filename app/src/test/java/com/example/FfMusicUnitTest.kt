@@ -1448,5 +1448,160 @@ class FfMusicUnitTest {
         assertEquals(expectedX, fireBtn.xFraction, 0.04f)
         assertEquals(expectedY, fireBtn.yFraction, 0.04f)
     }
-}
 
+    @Test
+    fun trainingGroundAndOverlayRecovery_detectsBrightGroundHpCornerRadarAndHudVisibility() {
+        // 1. HP bar over bright Training Ground asphalt/stripes (minRowRatio > 0.24f, crisp bar contrast)
+        val hpW = 100
+        val hpH = 20
+        val darkStripe = 0xFF3A3F45.toInt()
+        val brightPavement = 0xFFDADCE0.toInt()
+        val whiteHpBar = 0xFFF8FAFC.toInt()
+        val brightGroundCrop = IntArray(hpW * hpH) { idx ->
+            val x = idx % hpW
+            if (x < 30) brightPavement else darkStripe // background rows = 0.30 bright ratio
+        }
+        for (y in 9..11) {
+            for (x in 30..62) brightGroundCrop[y * hpW + x] = whiteHpBar // HP row jumps to 0.63
+        }
+        val tgHp = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBarStatus(brightGroundCrop, hpW, hpH)
+        assertTrue("HP bar over bright Training Ground pavement must be detected", tgHp.hasHpBar)
+
+        // Uniform bright screen must still be rejected
+        val uniformWhite = IntArray(hpW * hpH) { whiteHpBar }
+        assertFalse(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBarStatus(uniformWhite, hpW, hpH).hasHpBar)
+
+        // 2. Corner/offset Training Ground minimap self-arrow (~0.30 * minDim from center)
+        val mw = 50
+        val mh = 50
+        val mapBg = 0xFF424844.toInt()
+        val cyanSelf = 0xFF28D8FF.toInt()
+        val tgMinimap = IntArray(mw * mh) { mapBg }
+        // Place cyan self-arrow 15px above center (offset = 0.30 * 50)
+        for (dy in 8..11) {
+            for (dx in 23..27) tgMinimap[dy * mw + dx] = cyanSelf
+        }
+        val tgRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = tgMinimap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertTrue("Offset Training Ground self arrow must detect minimap structure", tgRadar.hasMinimapStructure)
+
+        // 3. Match latch stays alive on weapon HUD alone after match already started (survives respawn)
+        assertTrue(
+            com.example.ffmusic.FfLiveVisionAnalyzer.isMatchPositiveFrame(
+                hpBarDetected = false,
+                hasMinimapStructure = false,
+                hasWeaponHud = true,
+                wasInMatch = true
+            )
+        )
+        assertFalse(
+            com.example.ffmusic.FfLiveVisionAnalyzer.isMatchPositiveFrame(
+                hpBarDetected = false,
+                hasMinimapStructure = false,
+                hasWeaponHud = true,
+                wasInMatch = false
+            )
+        )
+
+        // 4. False Training Ground STORE cart suppressed when injured/firing/damaged/locked
+        assertTrue(
+            com.example.ffmusic.FfLiveVisionAnalyzer.isEffectiveBuyPhase(
+                inMatch = true,
+                buyButtonDetected = true,
+                enemyLocked = false,
+                ammoChanged = false,
+                damageDirection = com.example.ffmusic.FfRadarAlert.NONE,
+                hasHpBar = true,
+                hpFraction = 1.0f
+            )
+        )
+        assertFalse(
+            com.example.ffmusic.FfLiveVisionAnalyzer.isEffectiveBuyPhase(
+                inMatch = true,
+                buyButtonDetected = true,
+                enemyLocked = false,
+                ammoChanged = false,
+                damageDirection = com.example.ffmusic.FfRadarAlert.NONE,
+                hasHpBar = true,
+                hpFraction = 0.55f
+            )
+        )
+        assertFalse(
+            com.example.ffmusic.FfLiveVisionAnalyzer.isEffectiveBuyPhase(
+                inMatch = true,
+                buyButtonDetected = true,
+                enemyLocked = false,
+                ammoChanged = true,
+                damageDirection = com.example.ffmusic.FfRadarAlert.NONE,
+                hasHpBar = false,
+                hpFraction = 1.0f
+            )
+        )
+
+        // 5. Pro HUD overlays show in landscape Free Fire / active session even without declined Vision consent
+        assertTrue(
+            com.example.ffmusic.FfProHudOverlays.shouldShowCombatOverlays(
+                matchOnlyHud = true,
+                isLandscape = true,
+                visionActive = false,
+                visionInMatch = false,
+                freeFireDetected = true,
+                sessionActive = false
+            )
+        )
+        assertTrue(
+            com.example.ffmusic.FfProHudOverlays.shouldShowCombatOverlays(
+                matchOnlyHud = true,
+                isLandscape = true,
+                visionActive = false,
+                visionInMatch = false,
+                freeFireDetected = false,
+                sessionActive = true
+            )
+        )
+        assertFalse(
+            com.example.ffmusic.FfProHudOverlays.shouldShowCombatOverlays(
+                matchOnlyHud = true,
+                isLandscape = true,
+                visionActive = true,
+                visionInMatch = false,
+                freeFireDetected = true,
+                sessionActive = true
+            )
+        )
+        assertFalse(
+            com.example.ffmusic.FfProHudOverlays.shouldShowCombatOverlays(
+                matchOnlyHud = true,
+                isLandscape = false,
+                visionActive = false,
+                visionInMatch = false,
+                freeFireDetected = true,
+                sessionActive = true
+            )
+        )
+
+        // 6. Realme/ColorOS sidebar packages ignored as transient
+        assertTrue(
+            com.example.ffmusic.FfDetectionStateMachine.isIgnoredPackage(
+                "com.oplus.smartsidebar",
+                "com.aistudio.naxoraweb.znkmtp"
+            )
+        )
+        assertTrue(
+            com.example.ffmusic.FfDetectionStateMachine.isIgnoredPackage(
+                "com.coloros.smartsidebar",
+                "com.aistudio.naxoraweb.znkmtp"
+            )
+        )
+        assertTrue(
+            com.example.ffmusic.FfDetectionStateMachine.isIgnoredPackage(
+                "com.oplus.floatassistant",
+                "com.aistudio.naxoraweb.znkmtp"
+            )
+        )
+    }
+}

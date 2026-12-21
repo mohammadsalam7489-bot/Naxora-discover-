@@ -256,14 +256,34 @@ class FfLiveVisionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, FfMusicRuntimeBus.CHANNEL_VISION_ID)
+        val hasOverlay = FfPermissionHelper.hasOverlayPermission(this)
+        val builder = NotificationCompat.Builder(this, FfMusicRuntimeBus.CHANNEL_VISION_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Naxora Live Aim & Radar Vision")
-            .setContentText("Tracking aim lock, gun class, recoil cadence & match score")
+            .setContentTitle(
+                if (hasOverlay) "Naxora Live Aim & Radar Vision" else "Live Vision: Allow Overlay"
+            )
+            .setContentText(
+                if (hasOverlay) {
+                    "Tracking aim lock, gun class, recoil cadence & match score"
+                } else {
+                    "Turn on Display over other apps so N icon & Pro HUD can appear"
+                }
+            )
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(0, "Stop Live Vision", stopPi)
-            .build()
+
+        if (!hasOverlay) {
+            val allowIntent = FfPermissionHelper.buildOverlayPermissionIntent(this)
+            val allowPi = PendingIntent.getActivity(
+                this,
+                7403,
+                allowIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Allow Overlay", allowPi)
+        }
+        return builder.build()
     }
 
     private fun startProjectionPipeline(resultCode: Int, resultData: Intent) {
@@ -474,10 +494,15 @@ class FfLiveVisionService : Service() {
         }
 
         val hpBarDetected = hpStatus.hasHpBar
-        val matchPositiveFrame = hpBarDetected || (minimapRes.hasMinimapStructure && weaponRes.hasWeaponHud)
+        val matchPositiveFrame = FfLiveVisionAnalyzer.isMatchPositiveFrame(
+            hpBarDetected = hpBarDetected,
+            hasMinimapStructure = minimapRes.hasMinimapStructure,
+            hasWeaponHud = weaponRes.hasWeaponHud,
+            wasInMatch = wasInMatch
+        )
         if (matchPositiveFrame) {
             matchConsecutiveHits = (matchConsecutiveHits + 1).coerceAtMost(10)
-            if (hpBarDetected || matchConsecutiveHits >= 2) {
+            if (hpBarDetected || wasInMatch || matchConsecutiveHits >= 2) {
                 inMatchHoldUntilMs = nowMs + MATCH_HOLD_MS
             }
         } else {
@@ -548,7 +573,15 @@ class FfLiveVisionService : Service() {
             latchedMeters = null
         }
 
-        val inBuyPhase = inMatch && buyButtonDetected && !centerRes.enemyLocked
+        val inBuyPhase = FfLiveVisionAnalyzer.isEffectiveBuyPhase(
+            inMatch = inMatch,
+            buyButtonDetected = buyButtonDetected,
+            enemyLocked = centerRes.enemyLocked,
+            ammoChanged = weaponRes.ammoChanged,
+            damageDirection = centerRes.damageDirection,
+            hasHpBar = hpStatus.hasHpBar,
+            hpFraction = hpStatus.hpFraction
+        )
 
         // Enemy Lock (2 consecutive frames required)
         if (inMatch && !inBuyPhase && centerRes.enemyLocked) {
@@ -883,7 +916,7 @@ class FfLiveVisionService : Service() {
         private const val DAMAGE_HOLD_MS = 800L
         private const val HIT_HOLD_MS = 700L
         private const val COMBAT_DUCK_HOLD_MS = 1_500L
-        private const val MATCH_HOLD_MS = 3_500L
+        private const val MATCH_HOLD_MS = 5_500L
 
         fun stop(context: Context) {
             runCatching {

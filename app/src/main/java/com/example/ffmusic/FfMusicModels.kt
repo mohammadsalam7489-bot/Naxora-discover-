@@ -148,7 +148,9 @@ data class FfPlaybackSnapshot(
     val totalTrackCount: Int = 50,
     val freeFireDetected: Boolean = false,
     val detectedPackage: String? = null,
-    val monitorServiceRunning: Boolean = false
+    val monitorServiceRunning: Boolean = false,
+    val hasOverlayPermission: Boolean = true,
+    val overlayAttachError: String? = null
 )
 
 sealed interface FfDetectionEvent {
@@ -255,8 +257,12 @@ class FfDetectionStateMachine(
             "com.touchtype.swiftkey",
             "com.samsung.android.honeyboard",
             "com.oplus.games",
+            "com.oplus.floatassistant",
+            "com.oplus.smartsidebar",
             "com.coloros.gamespace",
             "com.coloros.floatassistant",
+            "com.coloros.smartsidebar",
+            "com.coloros.assistantscreen",
             "com.heytap.game",
             "com.miui.securitycenter",
             "com.xiaomi.joyose",

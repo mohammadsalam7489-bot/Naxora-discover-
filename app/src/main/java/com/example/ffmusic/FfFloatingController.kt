@@ -103,6 +103,7 @@ class FfFloatingController(
     private var isUserDraggingVolume = false
     private var lastScreenW = 0
     private var lastScreenH = 0
+    private var lastOverlayAttachError: String? = null
     private var helpBtn: TextView? = null
     private var guideSection: LinearLayout? = null
     private var proHudRow: LinearLayout? = null
@@ -160,15 +161,17 @@ class FfFloatingController(
             if (isAttached) hideBubbleAndPanelOnly()
             attachOverlay(prefs)
         }
-        val dm = context.resources.displayMetrics
-        if (dm.widthPixels != lastScreenW || dm.heightPixels != lastScreenH) {
-            lastScreenW = dm.widthPixels
-            lastScreenH = dm.heightPixels
+        val (liveW, liveH) = readFullscreenBounds()
+        if (liveW != lastScreenW || liveH != lastScreenH) {
+            lastScreenW = liveW
+            lastScreenH = liveH
             repositionFromSavedFractions(prefs)
         }
         applyStyling(prefs)
         renderSnapshot(snapshot)
     }
+
+    fun getOverlayError(): String? = lastOverlayAttachError ?: proHudOverlays.lastAttachError
 
     fun hide() {
         proHudOverlays.hideAll()
@@ -286,11 +289,29 @@ class FfFloatingController(
         panelView = panel
         rootContainer = container
 
-        val added = runCatching {
+        val added = try {
             windowManager.addView(container, params)
-            true
-        }.getOrDefault(false)
+            val attached = container.parent != null
+            if (attached) {
+                lastOverlayAttachError = null
+            } else {
+                lastOverlayAttachError = "Floating window detached by system"
+            }
+            attached
+        } catch (e: Exception) {
+            val detail = "${e.javaClass.simpleName}: ${e.message ?: "Overlay blocked by system"}"
+            android.util.Log.e("FfFloatingController", "Failed to add floating bubble overlay: $detail", e)
+            lastOverlayAttachError = detail
+            false
+        }
         isAttached = added
+        val combinedError = getOverlayError()
+        FfMusicRuntimeBus.update {
+            it.copy(
+                hasOverlayPermission = FfPermissionHelper.hasOverlayPermission(context),
+                overlayAttachError = combinedError
+            )
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -948,9 +969,7 @@ class FfFloatingController(
     private fun repositionFromSavedFractions(prefs: FfPreferencesState) {
         val params = layoutParams ?: return
         val root = rootContainer ?: return
-        val dm = context.resources.displayMetrics
-        val screenW = dm.widthPixels.coerceAtLeast(320)
-        val screenH = dm.heightPixels.coerceAtLeast(480)
+        val (screenW, screenH) = readFullscreenBounds()
         val iconPx = dp(prefs.iconSize.sizeDp)
         val approxW = if (isExpanded) dp(248).coerceAtMost((screenW * 0.78f).roundToInt()) else iconPx
         val approxH = when {
@@ -970,9 +989,7 @@ class FfFloatingController(
     private fun clampWithinScreen() {
         val params = layoutParams ?: return
         val root = rootContainer ?: return
-        val dm = context.resources.displayMetrics
-        val screenW = dm.widthPixels.coerceAtLeast(320)
-        val screenH = dm.heightPixels.coerceAtLeast(480)
+        val (screenW, screenH) = readFullscreenBounds()
         val approxW = if (isExpanded) dp(248).coerceAtMost((screenW * 0.78f).roundToInt()) else dp(currentPrefs.iconSize.sizeDp)
         val approxH = when {
             !isExpanded -> dp(currentPrefs.iconSize.sizeDp)
@@ -1198,9 +1215,7 @@ class FfFloatingController(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dm = context.resources.displayMetrics
-                    val liveW = dm.widthPixels.coerceAtLeast(320)
-                    val liveH = dm.heightPixels.coerceAtLeast(480)
+                    val (liveW, liveH) = readFullscreenBounds()
                     val dx = (event.rawX - touchX).roundToInt()
                     val dy = (event.rawY - touchY).roundToInt()
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
@@ -1217,9 +1232,7 @@ class FfFloatingController(
                     if (!moved && onTap != null) {
                         onTap()
                     } else if (moved) {
-                        val dm = context.resources.displayMetrics
-                        val liveW = dm.widthPixels.coerceAtLeast(320)
-                        val liveH = dm.heightPixels.coerceAtLeast(480)
+                        val (liveW, liveH) = readFullscreenBounds()
                         val usableW = (liveW - dp(currentPrefs.iconSize.sizeDp)).coerceAtLeast(1)
                         val usableH = (liveH - dp(currentPrefs.iconSize.sizeDp)).coerceAtLeast(1)
                         callbacks.onPositionSaved(

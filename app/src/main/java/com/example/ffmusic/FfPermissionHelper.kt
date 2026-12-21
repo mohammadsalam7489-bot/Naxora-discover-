@@ -109,6 +109,22 @@ object FfPermissionHelper {
         launchFirstSupported(context, pkgSpecific, generic)
     }
 
+    fun buildOverlayPermissionIntent(context: Context): Intent {
+        val pkgSpecific = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (pkgSpecific.resolveActivity(context.packageManager) != null) {
+            pkgSpecific
+        } else {
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
     fun openOverlayPermissionSettings(context: Context) {
         val pkgSpecific = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

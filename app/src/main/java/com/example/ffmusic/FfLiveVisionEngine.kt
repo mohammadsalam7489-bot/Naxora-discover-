@@ -420,6 +420,7 @@ object FfLiveVisionAnalyzer {
         }
         var maxRowRatio = 0f
         var minRowRatio = 1f
+        val rowRatios = FloatArray(height)
         for (y in 0 until height) {
             val rowOffset = y * width
             var brightCols = 0
@@ -435,10 +436,15 @@ object FfLiveVisionAnalyzer {
                 }
             }
             val ratio = brightCols.toFloat() / width.toFloat()
+            rowRatios[y] = ratio
             if (ratio > maxRowRatio) maxRowRatio = ratio
             if (ratio < minRowRatio) minRowRatio = ratio
         }
-        val hasBar = maxRowRatio >= 0.22f && minRowRatio <= 0.22f
+        val sortedRatios = rowRatios.copyOf().apply { sort() }
+        val medianRowRatio = sortedRatios[height / 2]
+        // Allows crisp horizontal HP bar even over bright Training Ground asphalt/lane markings
+        val hasBar = maxRowRatio >= 0.22f &&
+            (minRowRatio <= 0.24f || (maxRowRatio - medianRowRatio) >= 0.14f)
         val hpFraction = if (hasBar) (maxRowRatio / 0.56f).coerceIn(0.08f, 1.0f) else 1.0f
         return HpBarStatus(hasHpBar = hasBar, hpFraction = hpFraction)
     }
@@ -755,7 +761,8 @@ object FfLiveVisionAnalyzer {
         val minDim = minOf(width, height)
         val centerIgnoreR2 = (minDim * 0.21f).let { it * it }
         val outerCircleR2 = (minDim * 0.45f).let { it * it }
-        val selfArrowR2 = (minDim * 0.20f).let { it * it }
+        // Expanded so Training Ground's corner rectangular radar arrow still registers as minimap structure
+        val selfArrowR2 = (minDim * 0.36f).let { it * it }
 
         var redCount = 0
         var totalSampled = 0
@@ -864,5 +871,32 @@ object FfLiveVisionAnalyzer {
             FfPlayStyle.SNIPER -> "FLICK $dirArrow → SWAP"
             FfPlayStyle.ALL_ROUNDER -> "DRAG $dirArrow NOW"
         }
+    }
+
+    fun isMatchPositiveFrame(
+        hpBarDetected: Boolean,
+        hasMinimapStructure: Boolean,
+        hasWeaponHud: Boolean,
+        wasInMatch: Boolean
+    ): Boolean {
+        return hpBarDetected ||
+            (hasMinimapStructure && hasWeaponHud) ||
+            (wasInMatch && hasWeaponHud)
+    }
+
+    fun isEffectiveBuyPhase(
+        inMatch: Boolean,
+        buyButtonDetected: Boolean,
+        enemyLocked: Boolean,
+        ammoChanged: Boolean,
+        damageDirection: FfRadarAlert,
+        hasHpBar: Boolean,
+        hpFraction: Float
+    ): Boolean {
+        if (!inMatch || !buyButtonDetected) return false
+        if (enemyLocked || ammoChanged || damageDirection != FfRadarAlert.NONE) return false
+        // Reject mid-fight / Training Ground STORE cart popup when player is injured
+        if (hasHpBar && hpFraction < 0.85f) return false
+        return true
     }
 }
