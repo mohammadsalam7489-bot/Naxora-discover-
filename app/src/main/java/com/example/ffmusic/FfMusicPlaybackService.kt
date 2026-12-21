@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -269,6 +270,13 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         super.onTaskRemoved(rootIntent)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isSessionActive) {
+            floatingController?.showOrUpdate(currentPrefs, buildCurrentSnapshot())
+        }
+    }
+
     override fun onDestroy() {
         resolveJob?.cancel()
         prewarmJob?.cancel()
@@ -482,6 +490,119 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     override fun onExpandedChanged(expanded: Boolean) {
         isOverlayExpanded = expanded
         publishStateAndRefreshUi(includeNotification = false)
+    }
+
+    override fun onToggleCrosshair() {
+        scope.launch {
+            FfMusicPreferencesStore.setCrosshairEnabled(applicationContext, !currentPrefs.crosshairEnabled)
+        }
+    }
+
+    override fun onToggleTelemetryHud() {
+        scope.launch {
+            FfMusicPreferencesStore.setTelemetryHudEnabled(applicationContext, !currentPrefs.telemetryHudEnabled)
+        }
+    }
+
+    override fun onToggleDragArc() {
+        scope.launch {
+            FfMusicPreferencesStore.setDragArcGuideEnabled(applicationContext, !currentPrefs.dragArcGuideEnabled)
+        }
+    }
+
+    override fun onToggleDragArcLock() {
+        scope.launch {
+            FfMusicPreferencesStore.setDragArcUnlocked(applicationContext, !currentPrefs.dragArcUnlocked)
+        }
+    }
+
+    override fun onToggleFootstepFocus() {
+        scope.launch {
+            FfMusicPreferencesStore.toggleFootstepFocus(applicationContext, !currentPrefs.footstepFocusActive)
+        }
+    }
+
+    override fun onCycleEngagementRange() {
+        scope.launch {
+            FfMusicPreferencesStore.setActiveRange(applicationContext, currentPrefs.activeRange.next())
+        }
+    }
+
+    override fun onCyclePlayStyle() {
+        scope.launch {
+            val nextStyle = currentPrefs.selectedPlayStyle.next()
+            FfMusicPreferencesStore.setPlayStyleAndClaw(
+                applicationContext,
+                nextStyle,
+                currentPrefs.selectedClawMode
+            )
+            recalculateAndSaveProfileWithTuning(
+                tuningLevel = currentPrefs.matchTuningLevel,
+                playStyleOverride = nextStyle
+            )
+            statusMessage = "${nextStyle.label}: ${nextStyle.cadenceCue}"
+            publishStateAndRefreshUi(includeNotification = false)
+        }
+    }
+
+    override fun onSelectTargetMovement(movement: FfTargetMovement) {
+        scope.launch {
+            FfMusicPreferencesStore.setTargetMovement(applicationContext, movement)
+        }
+    }
+
+    override fun onAdjustMatchTuning(deltaStep: Int) {
+        scope.launch {
+            val newLevel = FfMusicPreferencesStore.adjustMatchTuningLevel(applicationContext, deltaStep)
+            val updated = recalculateAndSaveProfileWithTuning(newLevel)
+            statusMessage = if (deltaStep > 0) {
+                "Chest Fix: Gen ${updated.general} • RD ${updated.redDot}"
+            } else {
+                "Over Fix: Gen ${updated.general} • RD ${updated.redDot}"
+            }
+            publishStateAndRefreshUi(includeNotification = false)
+        }
+    }
+
+    override fun onResetMatchTuning() {
+        scope.launch {
+            FfMusicPreferencesStore.resetMatchTuningLevel(applicationContext)
+            val updated = recalculateAndSaveProfileWithTuning(0)
+            statusMessage = "Match Tune Reset (Gen ${updated.general})"
+            publishStateAndRefreshUi(includeNotification = false)
+        }
+    }
+
+    private suspend fun recalculateAndSaveProfileWithTuning(
+        tuningLevel: Int,
+        playStyleOverride: FfPlayStyle? = null
+    ): FfSensitivityProfile {
+        val metrics = FfHardwareInspector.readHardwareMetrics(applicationContext)
+        val saved = FfSensitivityCalculator.deserializeProfile(currentPrefs.savedSensitivityJson)
+        val resolvedStyle = playStyleOverride ?: saved?.playStyle ?: currentPrefs.selectedPlayStyle
+        val updated = FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = resolvedStyle,
+            clawMode = saved?.clawMode ?: currentPrefs.selectedClawMode,
+            activeRange = currentPrefs.activeRange,
+            matchTuningLevel = tuningLevel,
+            customFireButtonPct = currentPrefs.customFireButtonPct
+        )
+        FfMusicPreferencesStore.saveSensitivityProfile(applicationContext, updated)
+        return updated
+    }
+
+    override fun onToggleCooldownHud() {
+        scope.launch {
+            FfMusicPreferencesStore.setCooldownHudEnabled(applicationContext, !currentPrefs.cooldownHudEnabled)
+        }
+    }
+
+    override fun onDragArcPositionSaved(xFraction: Float, yFraction: Float) {
+        scope.launch {
+            FfMusicPreferencesStore.setDragArcPosition(applicationContext, xFraction, yFraction)
+        }
     }
 
     override fun onSearchOnline(query: String) {

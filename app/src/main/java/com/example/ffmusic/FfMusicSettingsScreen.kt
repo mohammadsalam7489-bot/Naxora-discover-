@@ -547,6 +547,29 @@ fun FfMusicSettingsScreen(
                     }
                 }
 
+                // 1a. Step-by-Step Free Fire Onboarding & Training Ground Guide
+                item(key = "ff_training_guide") {
+                    FfUserTrainingGuideCard(selectedPlayStyle = prefs.selectedPlayStyle)
+                }
+
+                // 1b. Pro Sensitivity & Thumb-Drag Calibration Lab
+                item(key = "ff_sensitivity_analyzer") {
+                    FfSensitivityAnalyzerCard(
+                        prefs = prefs,
+                        onFeedback = { msg -> bannerFeedback = msg }
+                    )
+                }
+
+                // 1c. Safe Pro Gaming HUD Overlays
+                item(key = "ff_pro_hud_controls") {
+                    FfProHudControlsCard(
+                        prefs = prefs,
+                        permStatus = permStatus,
+                        isOverlaySessionActive = runtime.sessionActive,
+                        onFeedback = { msg -> bannerFeedback = msg }
+                    )
+                }
+
                 // 2. Permissions Checklist
                 item(key = "ff_permissions_header") {
                     Text(

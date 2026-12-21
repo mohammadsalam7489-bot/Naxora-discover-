@@ -106,7 +106,27 @@ data class FfPreferencesState(
     val repeatEnabled: Boolean = true,
     val autoStartOnFfLaunch: Boolean = false,
     val authorizedManifestUrl: String = "",
-    val trackOverrides: Map<String, FfTrackOverride> = emptyMap()
+    val trackOverrides: Map<String, FfTrackOverride> = emptyMap(),
+    val crosshairEnabled: Boolean = false,
+    val crosshairStyle: FfCrosshairStyle = FfCrosshairStyle.TACTICAL_DOT,
+    val crosshairAccent: FfIconAccent = FfIconAccent.CRIMSON_RED,
+    val crosshairSizeDp: Int = 18,
+    val telemetryHudEnabled: Boolean = false,
+    val dragArcGuideEnabled: Boolean = false,
+    val dragArcUnlocked: Boolean = false,
+    val dragArcXFraction: Float = 0.84f,
+    val dragArcYFraction: Float = 0.74f,
+    val footstepFocusActive: Boolean = false,
+    val savedPreDuckVolume: Float = 0.72f,
+    val selectedPlayStyle: FfPlayStyle = FfPlayStyle.ALL_ROUNDER,
+    val selectedClawMode: FfClawMode = FfClawMode.TWO_THUMB,
+    val activeRange: FfEngagementRange = FfEngagementRange.MID_35M,
+    val targetMovement: FfTargetMovement = FfTargetMovement.CENTER_STILL,
+    val matchTuningLevel: Int = 0,
+    val customFireButtonPct: Int = 0,
+    val cooldownHudEnabled: Boolean = false,
+    val cooldownPresetSec: Int = 45,
+    val savedSensitivityJson: String = ""
 )
 
 data class FfPlaybackSnapshot(

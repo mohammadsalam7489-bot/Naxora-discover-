@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -18,7 +19,7 @@ private val Context.ffMusicDataStore: DataStore<Preferences> by preferencesDataS
 
 /**
  * Persistent Jetpack DataStore repository for FF Music Mode preferences,
- * floating icon customization, independent volume, and authorized audio links.
+ * floating icon customization, Pro Gaming HUD overlays, independent volume, and authorized audio links.
  * Survives app closes and phone restarts until manually disabled by the user.
  */
 object FfMusicPreferencesStore {
@@ -35,6 +36,28 @@ object FfMusicPreferencesStore {
     private val KEY_AUTO_START = booleanPreferencesKey("ff_auto_start_on_launch")
     private val KEY_MANIFEST_URL = stringPreferencesKey("ff_authorized_manifest_url")
     private val KEY_TRACK_OVERRIDES = stringPreferencesKey("ff_track_overrides_json")
+
+    // Pro Gaming HUD & Sensitivity keys
+    private val KEY_CROSSHAIR_ENABLED = booleanPreferencesKey("ff_crosshair_enabled")
+    private val KEY_CROSSHAIR_STYLE = stringPreferencesKey("ff_crosshair_style")
+    private val KEY_CROSSHAIR_ACCENT = stringPreferencesKey("ff_crosshair_accent")
+    private val KEY_CROSSHAIR_SIZE_DP = intPreferencesKey("ff_crosshair_size_dp")
+    private val KEY_TELEMETRY_HUD_ENABLED = booleanPreferencesKey("ff_telemetry_hud_enabled")
+    private val KEY_DRAG_ARC_ENABLED = booleanPreferencesKey("ff_drag_arc_enabled")
+    private val KEY_DRAG_ARC_UNLOCKED = booleanPreferencesKey("ff_drag_arc_unlocked")
+    private val KEY_DRAG_ARC_X = floatPreferencesKey("ff_drag_arc_x")
+    private val KEY_DRAG_ARC_Y = floatPreferencesKey("ff_drag_arc_y")
+    private val KEY_FOOTSTEP_FOCUS = booleanPreferencesKey("ff_footstep_focus")
+    private val KEY_SAVED_PRE_DUCK_VOL = floatPreferencesKey("ff_saved_pre_duck_vol")
+    private val KEY_PLAY_STYLE = stringPreferencesKey("ff_play_style")
+    private val KEY_CLAW_MODE = stringPreferencesKey("ff_claw_mode")
+    private val KEY_ACTIVE_RANGE = stringPreferencesKey("ff_active_range")
+    private val KEY_TARGET_MOVEMENT = stringPreferencesKey("ff_target_movement")
+    private val KEY_MATCH_TUNING_LEVEL = intPreferencesKey("ff_match_tuning_level")
+    private val KEY_CUSTOM_FIRE_BTN_PCT = intPreferencesKey("ff_custom_fire_btn_pct")
+    private val KEY_COOLDOWN_HUD_ENABLED = booleanPreferencesKey("ff_cooldown_hud_enabled")
+    private val KEY_COOLDOWN_PRESET_SEC = intPreferencesKey("ff_cooldown_preset_sec")
+    private val KEY_SENSITIVITY_JSON = stringPreferencesKey("ff_sensitivity_json")
 
     fun observe(context: Context): Flow<FfPreferencesState> =
         context.applicationContext.ffMusicDataStore.data.map { prefs ->
@@ -83,7 +106,138 @@ object FfMusicPreferencesStore {
 
     suspend fun setMusicVolume(context: Context, volume: Float) {
         context.applicationContext.ffMusicDataStore.edit { prefs ->
-            prefs[KEY_MUSIC_VOLUME] = volume.coerceIn(0f, 1f)
+            val clamped = volume.coerceIn(0f, 1f)
+            prefs[KEY_MUSIC_VOLUME] = clamped
+            if (clamped > 0.18f) {
+                prefs[KEY_FOOTSTEP_FOCUS] = false
+            }
+        }
+    }
+
+    suspend fun toggleFootstepFocus(context: Context, active: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            val currentVol = (prefs[KEY_MUSIC_VOLUME] ?: 0.72f).coerceIn(0f, 1f)
+            if (active) {
+                val restoreBase = if (currentVol > 0.18f) currentVol else (prefs[KEY_SAVED_PRE_DUCK_VOL] ?: 0.72f)
+                prefs[KEY_SAVED_PRE_DUCK_VOL] = restoreBase.coerceIn(0.25f, 1f)
+                prefs[KEY_MUSIC_VOLUME] = 0.12f
+                prefs[KEY_FOOTSTEP_FOCUS] = true
+            } else {
+                val restored = (prefs[KEY_SAVED_PRE_DUCK_VOL] ?: 0.72f).coerceIn(0.20f, 1f)
+                prefs[KEY_MUSIC_VOLUME] = restored
+                prefs[KEY_FOOTSTEP_FOCUS] = false
+            }
+        }
+    }
+
+    suspend fun setCrosshairEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_CROSSHAIR_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setCrosshairStyle(context: Context, style: FfCrosshairStyle) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_CROSSHAIR_STYLE] = style.id
+        }
+    }
+
+    suspend fun setCrosshairAccent(context: Context, accent: FfIconAccent) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_CROSSHAIR_ACCENT] = accent.id
+        }
+    }
+
+    suspend fun setCrosshairSizeDp(context: Context, sizeDp: Int) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_CROSSHAIR_SIZE_DP] = sizeDp.coerceIn(12, 32)
+        }
+    }
+
+    suspend fun setTelemetryHudEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_TELEMETRY_HUD_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDragArcGuideEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_DRAG_ARC_ENABLED] = enabled
+            if (!enabled) prefs[KEY_DRAG_ARC_UNLOCKED] = false
+        }
+    }
+
+    suspend fun setDragArcUnlocked(context: Context, unlocked: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_DRAG_ARC_UNLOCKED] = unlocked
+        }
+    }
+
+    suspend fun setDragArcPosition(context: Context, xFraction: Float, yFraction: Float) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_DRAG_ARC_X] = xFraction.coerceIn(0.05f, 0.95f)
+            prefs[KEY_DRAG_ARC_Y] = yFraction.coerceIn(0.20f, 0.92f)
+        }
+    }
+
+    suspend fun setPlayStyleAndClaw(context: Context, playStyle: FfPlayStyle, clawMode: FfClawMode) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_PLAY_STYLE] = playStyle.id
+            prefs[KEY_CLAW_MODE] = clawMode.id
+        }
+    }
+
+    suspend fun setActiveRange(context: Context, range: FfEngagementRange) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_ACTIVE_RANGE] = range.id
+        }
+    }
+
+    suspend fun setTargetMovement(context: Context, movement: FfTargetMovement) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_TARGET_MOVEMENT] = movement.id
+        }
+    }
+
+    suspend fun adjustMatchTuningLevel(context: Context, deltaStep: Int): Int {
+        var resulting = 0
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            val current = (prefs[KEY_MATCH_TUNING_LEVEL] ?: 0).coerceIn(-5, 6)
+            resulting = (current + deltaStep).coerceIn(-5, 6)
+            prefs[KEY_MATCH_TUNING_LEVEL] = resulting
+        }
+        return resulting
+    }
+
+    suspend fun resetMatchTuningLevel(context: Context) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_MATCH_TUNING_LEVEL] = 0
+        }
+    }
+
+    suspend fun setCustomFireButtonPct(context: Context, pctOrZeroAuto: Int) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_CUSTOM_FIRE_BTN_PCT] = if (pctOrZeroAuto <= 0) 0 else pctOrZeroAuto.coerceIn(36, 72)
+        }
+    }
+
+    suspend fun setCooldownHudEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_COOLDOWN_HUD_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setCooldownPresetSec(context: Context, seconds: Int) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_COOLDOWN_PRESET_SEC] = seconds.coerceIn(10, 120)
+        }
+    }
+
+    suspend fun saveSensitivityProfile(context: Context, profile: FfSensitivityProfile) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_PLAY_STYLE] = profile.playStyle.id
+            prefs[KEY_CLAW_MODE] = profile.clawMode.id
+            prefs[KEY_SENSITIVITY_JSON] = FfSensitivityCalculator.serializeProfile(profile)
         }
     }
 
@@ -163,6 +317,26 @@ object FfMusicPreferencesStore {
         repeatEnabled = this[KEY_REPEAT] ?: true,
         autoStartOnFfLaunch = this[KEY_AUTO_START] ?: false,
         authorizedManifestUrl = this[KEY_MANIFEST_URL].orEmpty(),
-        trackOverrides = FfAudioMatcher.deserializeOverrides(this[KEY_TRACK_OVERRIDES])
+        trackOverrides = FfAudioMatcher.deserializeOverrides(this[KEY_TRACK_OVERRIDES]),
+        crosshairEnabled = this[KEY_CROSSHAIR_ENABLED] ?: false,
+        crosshairStyle = FfCrosshairStyle.fromId(this[KEY_CROSSHAIR_STYLE]),
+        crosshairAccent = FfIconAccent.fromId(this[KEY_CROSSHAIR_ACCENT] ?: FfIconAccent.CRIMSON_RED.id),
+        crosshairSizeDp = (this[KEY_CROSSHAIR_SIZE_DP] ?: 18).coerceIn(12, 32),
+        telemetryHudEnabled = this[KEY_TELEMETRY_HUD_ENABLED] ?: false,
+        dragArcGuideEnabled = this[KEY_DRAG_ARC_ENABLED] ?: false,
+        dragArcUnlocked = this[KEY_DRAG_ARC_UNLOCKED] ?: false,
+        dragArcXFraction = (this[KEY_DRAG_ARC_X] ?: 0.84f).coerceIn(0.05f, 0.95f),
+        dragArcYFraction = (this[KEY_DRAG_ARC_Y] ?: 0.74f).coerceIn(0.20f, 0.92f),
+        footstepFocusActive = this[KEY_FOOTSTEP_FOCUS] ?: false,
+        savedPreDuckVolume = (this[KEY_SAVED_PRE_DUCK_VOL] ?: 0.72f).coerceIn(0.20f, 1f),
+        selectedPlayStyle = FfPlayStyle.fromId(this[KEY_PLAY_STYLE]),
+        selectedClawMode = FfClawMode.fromId(this[KEY_CLAW_MODE]),
+        activeRange = FfEngagementRange.fromId(this[KEY_ACTIVE_RANGE]),
+        targetMovement = FfTargetMovement.fromId(this[KEY_TARGET_MOVEMENT]),
+        matchTuningLevel = (this[KEY_MATCH_TUNING_LEVEL] ?: 0).coerceIn(-5, 6),
+        customFireButtonPct = (this[KEY_CUSTOM_FIRE_BTN_PCT] ?: 0).let { if (it <= 0) 0 else it.coerceIn(36, 72) },
+        cooldownHudEnabled = this[KEY_COOLDOWN_HUD_ENABLED] ?: false,
+        cooldownPresetSec = (this[KEY_COOLDOWN_PRESET_SEC] ?: 45).coerceIn(10, 120),
+        savedSensitivityJson = this[KEY_SENSITIVITY_JSON].orEmpty()
     )
 }

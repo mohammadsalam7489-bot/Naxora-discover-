@@ -52,6 +52,18 @@ class FfFloatingController(
         fun onExpandedChanged(expanded: Boolean)
         fun onSearchOnline(query: String)
         fun onPlayOnlineCandidate(candidate: FfOnlineCandidate, saveToDb: Boolean)
+        fun onToggleCrosshair()
+        fun onToggleTelemetryHud()
+        fun onToggleDragArc()
+        fun onToggleDragArcLock()
+        fun onToggleFootstepFocus()
+        fun onCycleEngagementRange()
+        fun onCyclePlayStyle()
+        fun onSelectTargetMovement(movement: FfTargetMovement)
+        fun onAdjustMatchTuning(deltaStep: Int)
+        fun onResetMatchTuning()
+        fun onToggleCooldownHud()
+        fun onDragArcPositionSaved(xFraction: Float, yFraction: Float)
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -79,24 +91,56 @@ class FfFloatingController(
     private var currentSnapshot: FfPlaybackSnapshot = FfPlaybackSnapshot()
     private var isExpanded = false
     private var isSearchOpen = false
+    private var isGuideOpen = false
     private var isOverlayFocusable = false
     private var isAttached = false
     private var lastLoadedArtUrl: String? = null
     private var isUserDraggingVolume = false
     private var lastScreenW = 0
     private var lastScreenH = 0
+    private var helpBtn: TextView? = null
+    private var guideSection: LinearLayout? = null
+    private var proHudRow: LinearLayout? = null
+    private var dragArcSubRow: LinearLayout? = null
+    private var aimToggleBtn: TextView? = null
+    private var hudToggleBtn: TextView? = null
+    private var arcToggleBtn: TextView? = null
+    private var arcLockBtn: TextView? = null
+    private var gunCycleBtn: TextView? = null
+    private var rangeCycleBtn: TextView? = null
+    private var dirCycleBtn: TextView? = null
+    private var matchTunerRow: LinearLayout? = null
+    private var chestFixBtn: TextView? = null
+    private var overFixBtn: TextView? = null
+    private var tuneStatusBtn: TextView? = null
+    private var timerToggleBtn: TextView? = null
+    private var clutchToggleBtn: TextView? = null
+
+    private val proHudOverlays by lazy {
+        FfProHudOverlays(
+            context = context,
+            onDragArcPositionSaved = { xFraction, yFraction ->
+                callbacks.onDragArcPositionSaved(xFraction, yFraction)
+            },
+            onTargetMovementSelected = { movement ->
+                callbacks.onSelectTargetMovement(movement)
+            }
+        )
+    }
 
     fun showOrUpdate(prefs: FfPreferencesState, snapshot: FfPlaybackSnapshot) {
         currentPrefs = prefs
         currentSnapshot = snapshot
 
+        proHudOverlays.showOrUpdate(prefs)
+
         if (prefs.isIconHidden || !FfPermissionHelper.hasOverlayPermission(context)) {
-            hide()
+            hideBubbleAndPanelOnly()
             return
         }
         val containerDetached = rootContainer == null || rootContainer?.parent == null
         if (!isAttached || containerDetached) {
-            if (isAttached) hide()
+            if (isAttached) hideBubbleAndPanelOnly()
             attachOverlay(prefs)
         }
         val dm = context.resources.displayMetrics
@@ -110,9 +154,15 @@ class FfFloatingController(
     }
 
     fun hide() {
+        proHudOverlays.hideAll()
+        hideBubbleAndPanelOnly()
+    }
+
+    private fun hideBubbleAndPanelOnly() {
         if (!isAttached) return
         setFocusableForSearch(false)
         isSearchOpen = false
+        isGuideOpen = false
         runCatching {
             rootContainer?.let { windowManager.removeView(it) }
         }
@@ -175,9 +225,7 @@ class FfFloatingController(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOverlay(prefs: FfPreferencesState) {
-        val dm = context.resources.displayMetrics
-        val screenW = dm.widthPixels.coerceAtLeast(320)
-        val screenH = dm.heightPixels.coerceAtLeast(480)
+        val (screenW, screenH) = readFullscreenBounds()
         lastScreenW = screenW
         lastScreenH = screenH
         val iconPx = dp(prefs.iconSize.sizeDp)
@@ -199,6 +247,10 @@ class FfFloatingController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
             x = (prefs.iconPosXFraction * (screenW - iconPx)).roundToInt().coerceIn(0, (screenW - iconPx).coerceAtLeast(0))
             y = (prefs.iconPosYFraction * (screenH - iconPx)).roundToInt().coerceIn(dp(24), (screenH - iconPx - dp(24)).coerceAtLeast(dp(24)))
         }
@@ -297,20 +349,44 @@ class FfFloatingController(
         }
         headerRow.addView(spacer)
 
+        val hBtn = makeTinyHeaderButton("?", "How to use in Free Fire") {
+            toggleGuideDrawer(!isGuideOpen)
+        }.apply {
+            minWidth = dp(24)
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+            (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(3)
+        }
+        helpBtn = hBtn
         val sBtn = makeTinyHeaderButton("🔍", "Search Online Phonk") {
             toggleSearchDrawer(!isSearchOpen)
+        }.apply {
+            minWidth = dp(26)
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(3)
         }
         searchBtn = sBtn
         val customizeBtn = makeTinyHeaderButton("⚙", "Customize Floating Icon") {
             setFocusableForSearch(false)
             openFfSettings()
+        }.apply {
+            minWidth = dp(26)
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(3)
         }
         val hideBtn = makeTinyHeaderButton("Hide", "Hide Floating Icon") {
             callbacks.onHideRequested()
+        }.apply {
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(3)
         }
         val collapseBtn = makeTinyHeaderButton("−", "Collapse Player") {
             toggleExpanded(false)
+        }.apply {
+            minWidth = dp(26)
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(3)
         }
+        headerRow.addView(hBtn)
         headerRow.addView(sBtn)
         headerRow.addView(customizeBtn)
         headerRow.addView(hideBtn)
@@ -318,6 +394,12 @@ class FfFloatingController(
         card.addView(headerRow)
 
         attachDragAndTapListener(headerRow, params, screenW, screenH, onTap = null)
+
+        // Collapsible quick step-by-step Free Fire guide inside floating controller
+        val gSection = buildGuideSection()
+        gSection.visibility = if (isGuideOpen) View.VISIBLE else View.GONE
+        guideSection = gSection
+        card.addView(gSection)
 
         // Collapsible inline online phonk search section
         val sSection = buildSearchSection()
@@ -464,6 +546,85 @@ class FfFloatingController(
         volRow.addView(volPct)
         card.addView(volRow)
 
+        // Pro Gaming HUD quick-toggle bar (Aim, FPS/Ping, Drag-Arc, Skill Timer, Clutch Duck)
+        val hudRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(7), 0, dp(1))
+        }
+        val aimBtn = makeHudChipButton("⌖ Aim", "Toggle Crosshair") { callbacks.onToggleCrosshair() }
+        val hudBtn = makeHudChipButton("⚡HUD", "Toggle FPS Ping HUD") { callbacks.onToggleTelemetryHud() }
+        val arcBtn = makeHudChipButton("↗ Arc", "Toggle Drag-Arc Guide") { callbacks.onToggleDragArc() }
+        val timerBtn = makeHudChipButton("⏱ 45s", "Toggle Skill Timer") { callbacks.onToggleCooldownHud() }
+        val clutchBtn = makeHudChipButton("👣", "Footstep Focus Mode") { callbacks.onToggleFootstepFocus() }
+
+        aimToggleBtn = aimBtn
+        hudToggleBtn = hudBtn
+        arcToggleBtn = arcBtn
+        timerToggleBtn = timerBtn
+        clutchToggleBtn = clutchBtn
+        proHudRow = hudRow
+
+        hudRow.addView(aimBtn)
+        hudRow.addView(hudBtn)
+        hudRow.addView(arcBtn)
+        hudRow.addView(timerBtn)
+        hudRow.addView(clutchBtn)
+        card.addView(hudRow)
+
+        // Sub-row shown when Drag-Arc Guide is active: Gun + Range + Direction (↖/↑/↗) + Move/Lock
+        val subRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(5), 0, dp(1))
+            visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
+        }
+        val gunBtn = makeHudChipButton(prefs.selectedPlayStyle.shortHudTag, "Switch Gun Speed Preset") {
+            callbacks.onCyclePlayStyle()
+        }
+        val rangeBtn = makeHudChipButton(prefs.activeRange.shortLabel, "Switch Engagement Range") {
+            callbacks.onCycleEngagementRange()
+        }
+        val dirBtn = makeHudChipButton("↑ Mid", "Switch Enemy Direction") {
+            callbacks.onSelectTargetMovement(currentPrefs.targetMovement.next())
+        }
+        val lockBtn = makeHudChipButton("✥ Move", "Move or Lock Drag Guide") { callbacks.onToggleDragArcLock() }
+        gunCycleBtn = gunBtn
+        rangeCycleBtn = rangeBtn
+        dirCycleBtn = dirBtn
+        arcLockBtn = lockBtn
+        dragArcSubRow = subRow
+        subRow.addView(gunBtn)
+        subRow.addView(rangeBtn)
+        subRow.addView(dirBtn)
+        subRow.addView(lockBtn)
+        card.addView(subRow)
+
+        // Real-time Match Shot-Outcome Auto-Tuner (Chest Lock vs Over-Head Fix right inside Free Fire)
+        val tunerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(1))
+            visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
+        }
+        val cFixBtn = makeHudChipButton("🧱Chest+", "Boost Sensitivity and Drag Arc if shots hit chest") {
+            callbacks.onAdjustMatchTuning(+1)
+        }
+        val oFixBtn = makeHudChipButton("↑Over-", "Soften Sensitivity and Drag Arc if shots go above head") {
+            callbacks.onAdjustMatchTuning(-1)
+        }
+        val tStatBtn = makeHudChipButton("↺ 0", "Reset Match Sensitivity Tuning") {
+            callbacks.onResetMatchTuning()
+        }
+        chestFixBtn = cFixBtn
+        overFixBtn = oFixBtn
+        tuneStatusBtn = tStatBtn
+        matchTunerRow = tunerRow
+        tunerRow.addView(cFixBtn)
+        tunerRow.addView(oFixBtn)
+        tunerRow.addView(tStatBtn)
+        card.addView(tunerRow)
+
         return card
     }
 
@@ -471,7 +632,9 @@ class FfFloatingController(
         isExpanded = expand
         if (!expand) {
             isSearchOpen = false
+            isGuideOpen = false
             searchSection?.visibility = View.GONE
+            guideSection?.visibility = View.GONE
             setFocusableForSearch(false)
         }
         bubbleView?.visibility = if (expand) View.GONE else View.VISIBLE
@@ -480,9 +643,24 @@ class FfFloatingController(
         callbacks.onExpandedChanged(expand)
     }
 
+    private fun toggleGuideDrawer(open: Boolean) {
+        isGuideOpen = open
+        guideSection?.visibility = if (open) View.VISIBLE else View.GONE
+        if (open && isSearchOpen) {
+            isSearchOpen = false
+            searchSection?.visibility = View.GONE
+            setFocusableForSearch(false)
+        }
+        clampWithinScreen()
+    }
+
     private fun toggleSearchDrawer(open: Boolean) {
         isSearchOpen = open
         searchSection?.visibility = if (open) View.VISIBLE else View.GONE
+        if (open && isGuideOpen) {
+            isGuideOpen = false
+            guideSection?.visibility = View.GONE
+        }
         if (open) {
             searchInput?.let { input ->
                 setFocusableForSearch(true)
@@ -532,6 +710,45 @@ class FfFloatingController(
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         runCatching { windowManager.updateViewLayout(root, params) }
+    }
+
+    private fun buildGuideSection(): LinearLayout {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#10192D"))
+                setStroke(dp(1), Color.parseColor("#2A426E"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+            }
+            setOnClickListener { toggleGuideDrawer(false) }
+        }
+        val title = TextView(context).apply {
+            text = "FF IN-GAME SETUP GUIDE (Tap to close)"
+            setTextColor(Color.parseColor("#2CE6FF"))
+            textSize = 9.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(3))
+        }
+        val steps = TextView(context).apply {
+            text = "1. Tap ↗ Arc → ✥ Move ring onto Fire Btn → 🔒 Lock\n" +
+                "2. Pick Gun (1-Tap/SMG/AR) + Distance (10m/35m)\n" +
+                "3. Tap ↖ | ↑ | ↗ HUD pill for enemy run side\n" +
+                "4. Chest lock? 🧱Chest+ | Over head? ↑Over-"
+            setTextColor(Color.parseColor("#DCE6FA"))
+            textSize = 9.0f
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+        box.addView(title)
+        box.addView(steps)
+        return box
     }
 
     private fun buildSearchSection(): LinearLayout {
@@ -706,8 +923,10 @@ class FfFloatingController(
         val approxW = if (isExpanded) dp(248).coerceAtMost((screenW * 0.78f).roundToInt()) else iconPx
         val approxH = when {
             !isExpanded -> iconPx
-            isSearchOpen -> dp(350).coerceAtMost((screenH * 0.85f).roundToInt())
-            else -> dp(215)
+            isSearchOpen -> dp(388).coerceAtMost((screenH * 0.85f).roundToInt())
+            isGuideOpen -> (if (prefs.dragArcGuideEnabled) dp(402) else dp(346)).coerceAtMost((screenH * 0.88f).roundToInt())
+            prefs.dragArcGuideEnabled -> dp(308)
+            else -> dp(252)
         }
         params.x = (prefs.iconPosXFraction * (screenW - iconPx)).roundToInt()
             .coerceIn(0, (screenW - approxW).coerceAtLeast(0))
@@ -725,8 +944,10 @@ class FfFloatingController(
         val approxW = if (isExpanded) dp(248).coerceAtMost((screenW * 0.78f).roundToInt()) else dp(currentPrefs.iconSize.sizeDp)
         val approxH = when {
             !isExpanded -> dp(currentPrefs.iconSize.sizeDp)
-            isSearchOpen -> dp(350).coerceAtMost((screenH * 0.85f).roundToInt())
-            else -> dp(215)
+            isSearchOpen -> dp(388).coerceAtMost((screenH * 0.85f).roundToInt())
+            isGuideOpen -> (if (currentPrefs.dragArcGuideEnabled) dp(402) else dp(346)).coerceAtMost((screenH * 0.88f).roundToInt())
+            currentPrefs.dragArcGuideEnabled -> dp(308)
+            else -> dp(252)
         }
         params.x = params.x.coerceIn(0, (screenW - approxW).coerceAtLeast(0))
         params.y = params.y.coerceIn(dp(16), (screenH - approxH - dp(16)).coerceAtLeast(dp(16)))
@@ -775,6 +996,68 @@ class FfFloatingController(
         progressBar?.progressDrawable?.setColorFilter(accent, android.graphics.PorterDuff.Mode.SRC_IN)
         volumeSeekBar?.thumb?.setColorFilter(accent, android.graphics.PorterDuff.Mode.SRC_IN)
         volumeSeekBar?.progressDrawable?.setColorFilter(accent, android.graphics.PorterDuff.Mode.SRC_IN)
+
+        styleHudChip(aimToggleBtn, prefs.crosshairEnabled, prefs.crosshairAccent.colorHex.toInt())
+        styleHudChip(hudToggleBtn, prefs.telemetryHudEnabled, accent)
+        styleHudChip(arcToggleBtn, prefs.dragArcGuideEnabled, Color.parseColor("#24E38B"))
+        timerToggleBtn?.text = "⏱ ${prefs.cooldownPresetSec}s"
+        styleHudChip(timerToggleBtn, prefs.cooldownHudEnabled, Color.parseColor("#A77BFF"))
+        styleHudChip(clutchToggleBtn, prefs.footstepFocusActive, Color.parseColor("#2CE6FF"))
+
+        dragArcSubRow?.visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
+        helpBtn?.apply {
+            setTextColor(if (isGuideOpen) Color.BLACK else Color.parseColor("#E2E8F0"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(if (isGuideOpen) accent else Color.parseColor("#182236"))
+            }
+        }
+        gunCycleBtn?.apply {
+            text = prefs.selectedPlayStyle.shortHudTag
+            val gColor = when (prefs.selectedPlayStyle) {
+                FfPlayStyle.ONE_TAP -> Color.parseColor("#FF7A45")
+                FfPlayStyle.SMG_RUSH -> Color.parseColor("#2CE6FF")
+                FfPlayStyle.AR_SPRAY -> Color.parseColor("#24E38B")
+                FfPlayStyle.SNIPER -> Color.parseColor("#A77BFF")
+                FfPlayStyle.ALL_ROUNDER -> Color.parseColor("#FFD166")
+            }
+            styleHudChip(this, true, gColor)
+        }
+        rangeCycleBtn?.apply {
+            text = prefs.activeRange.shortLabel
+            val rColor = when (prefs.activeRange) {
+                FfEngagementRange.CLOSE_10M -> Color.parseColor("#2CE6FF")
+                FfEngagementRange.MID_35M -> Color.parseColor("#24E38B")
+                FfEngagementRange.LONG_80M -> Color.parseColor("#FFD166")
+            }
+            styleHudChip(this, true, rColor)
+        }
+        dirCycleBtn?.apply {
+            text = when (prefs.targetMovement) {
+                FfTargetMovement.LEFT_RUN -> "↖ Left"
+                FfTargetMovement.CENTER_STILL -> "↑ Mid"
+                FfTargetMovement.RIGHT_RUN -> "↗ Right"
+            }
+            val dColor = when (prefs.targetMovement) {
+                FfTargetMovement.LEFT_RUN -> Color.parseColor("#2CE6FF")
+                FfTargetMovement.CENTER_STILL -> Color.parseColor("#A77BFF")
+                FfTargetMovement.RIGHT_RUN -> Color.parseColor("#24E38B")
+            }
+            styleHudChip(this, true, dColor)
+        }
+        arcLockBtn?.apply {
+            text = if (prefs.dragArcUnlocked) "🔒 Lock" else "✥ Move"
+            styleHudChip(this, prefs.dragArcUnlocked, Color.parseColor("#FBBF24"))
+        }
+        matchTunerRow?.visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
+        styleHudChip(chestFixBtn, prefs.matchTuningLevel > 0, Color.parseColor("#24E38B"))
+        styleHudChip(overFixBtn, prefs.matchTuningLevel < 0, Color.parseColor("#2CE6FF"))
+        tuneStatusBtn?.apply {
+            val lvl = prefs.matchTuningLevel
+            text = if (lvl == 0) "Tune 0" else if (lvl > 0) "↺ +$lvl" else "↺ $lvl"
+            styleHudChip(this, lvl != 0, Color.parseColor("#FFD166"))
+        }
     }
 
     private fun renderSnapshot(snapshot: FfPlaybackSnapshot) {
@@ -910,6 +1193,35 @@ class FfFloatingController(
         }
     }
 
+    private fun makeHudChipButton(label: String, cd: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 9.0f
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            contentDescription = cd
+            minHeight = dp(26)
+            setPadding(dp(4), dp(3), dp(4), dp(3))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(3)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun styleHudChip(btn: TextView?, active: Boolean, activeColor: Int) {
+        if (btn == null) return
+        btn.setTextColor(if (active) Color.BLACK else Color.parseColor("#B8C4DF"))
+        btn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(7).toFloat()
+            setColor(if (active) activeColor else Color.parseColor("#131C30"))
+            if (!active) setStroke(dp(1), Color.parseColor("#243352"))
+        }
+    }
+
     private fun makeControlButton(
         symbol: String,
         cd: String,
@@ -952,6 +1264,17 @@ class FfFloatingController(
     }
 
     private fun hexStr(colorHex: Long): String = String.format("#%06X", 0xFFFFFF and colorHex.toInt())
+
+    private fun readFullscreenBounds(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = runCatching { windowManager.currentWindowMetrics.bounds }.getOrNull()
+            if (b != null && b.width() > 0 && b.height() > 0) {
+                return b.width().coerceAtLeast(320) to b.height().coerceAtLeast(320)
+            }
+        }
+        val dm = context.resources.displayMetrics
+        return dm.widthPixels.coerceAtLeast(320) to dm.heightPixels.coerceAtLeast(320)
+    }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 }

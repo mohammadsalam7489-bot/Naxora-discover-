@@ -421,4 +421,432 @@ class FfMusicUnitTest {
         assertTrue("Custom track ID must start with ff_custom_, got $idA", idA.startsWith("ff_custom_"))
         assertEquals(idA, idB)
     }
+
+    @Test
+    fun sensitivityCalculator_gradesSwipesAndCalibratesHardwarePlusThumbSpeed() {
+        val metrics120Hz = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 440f,
+            ydpi = 440f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.6f,
+            smallestWidthDp = 392,
+            totalRamGb = 8f,
+            availRamGb = 4f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        // ~20mm upward swipe at ~13 deg tilt in 135ms (~152 mm/s) -> HEADSHOT_LOCK
+        val pxPerMm = 440f / 25.4f
+        val idealSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = 4.6f * pxPerMm,
+            dyPx = -19.5f * pxPerMm,
+            durationMs = 135L
+        )
+        val slowSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = 1.0f * pxPerMm,
+            dyPx = -18.0f * pxPerMm,
+            durationMs = 340L
+        )
+        val shortSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = 0f,
+            dyPx = -6.0f * pxPerMm,
+            durationMs = 90L
+        )
+        val wideSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = 18.0f * pxPerMm,
+            dyPx = -14.0f * pxPerMm,
+            durationMs = 130L
+        )
+
+        assertEquals(
+            com.example.ffmusic.FfSwipeVerdict.HEADSHOT_LOCK,
+            com.example.ffmusic.FfSensitivityCalculator.evaluateSingleSwipe(idealSwipe, metrics120Hz, 19.5f).verdict
+        )
+        assertEquals(
+            com.example.ffmusic.FfSwipeVerdict.TOO_SLOW,
+            com.example.ffmusic.FfSensitivityCalculator.evaluateSingleSwipe(slowSwipe, metrics120Hz, 19.5f).verdict
+        )
+        assertEquals(
+            com.example.ffmusic.FfSwipeVerdict.UNDERSHOOT_CHEST,
+            com.example.ffmusic.FfSensitivityCalculator.evaluateSingleSwipe(shortSwipe, metrics120Hz, 19.5f).verdict
+        )
+        assertEquals(
+            com.example.ffmusic.FfSwipeVerdict.TOO_CROOKED,
+            com.example.ffmusic.FfSensitivityCalculator.evaluateSingleSwipe(wideSwipe, metrics120Hz, 19.5f).verdict
+        )
+
+        val uncalibrated = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics120Hz,
+            swipes = emptyList(),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB
+        )
+        val calibrated = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics120Hz,
+            swipes = listOf(idealSwipe, idealSwipe, idealSwipe),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB
+        )
+        assertTrue(calibrated.confidencePct >= 95)
+        assertTrue(calibrated.confidencePct > uncalibrated.confidencePct)
+        assertTrue(calibrated.general in 110..200)
+        assertTrue(calibrated.recommendedFireButtonPct in 42..64)
+
+        val json = com.example.ffmusic.FfSensitivityCalculator.serializeProfile(calibrated)
+        val restored = com.example.ffmusic.FfSensitivityCalculator.deserializeProfile(json)
+        assertNotNull(restored)
+        assertEquals(calibrated.general, restored?.general)
+        assertEquals(calibrated.redDot, restored?.redDot)
+        assertEquals(calibrated.confidencePct, restored?.confidencePct)
+        assertEquals(calibrated.closeDragMm, restored?.closeDragMm ?: 0f, 0.01f)
+        assertEquals(calibrated.midDragMm, restored?.midDragMm ?: 0f, 0.01f)
+        assertEquals(calibrated.longDragMm, restored?.longDragMm ?: 0f, 0.01f)
+        assertEquals(calibrated.pitchDegPerMm, restored?.pitchDegPerMm ?: 0f, 0.01f)
+    }
+
+    @Test
+    fun rangeBallistics_computesConsistentCloseMidLongPhysicsAndCrosshairStyles() {
+        val metrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 90f,
+            densityDpi = 420,
+            xdpi = 420f,
+            ydpi = 420f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.5f,
+            smallestWidthDp = 390,
+            totalRamGb = 6f,
+            availRamGb = 3f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.SMOOTH_90HZ
+        )
+
+        val close = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.CLOSE_10M
+        )
+        val mid = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M
+        )
+        val long = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.LONG_80M
+        )
+
+        assertTrue(close.requiredDragMm > mid.requiredDragMm)
+        assertTrue(mid.requiredDragMm > long.requiredDragMm)
+        assertTrue(close.targetSpeedMmPerSec > mid.targetSpeedMmPerSec)
+        assertTrue(mid.targetSpeedMmPerSec > long.targetSpeedMmPerSec)
+        assertTrue(close.requiredDragPx > mid.requiredDragPx)
+        assertTrue(mid.estimatedPitchDegPerMm > 1.0f)
+
+        assertEquals(
+            com.example.ffmusic.FfEngagementRange.MID_35M,
+            com.example.ffmusic.FfEngagementRange.CLOSE_10M.next()
+        )
+        assertEquals(
+            com.example.ffmusic.FfEngagementRange.LONG_80M,
+            com.example.ffmusic.FfEngagementRange.MID_35M.next()
+        )
+        assertEquals(
+            com.example.ffmusic.FfEngagementRange.CLOSE_10M,
+            com.example.ffmusic.FfEngagementRange.LONG_80M.next()
+        )
+        assertEquals(
+            com.example.ffmusic.FfCrosshairStyle.RANGEFINDER_MIL,
+            com.example.ffmusic.FfCrosshairStyle.fromId("mil_range")
+        )
+    }
+
+    @Test
+    fun realtimeCompensationAndTiltMath_workAcrossOrientationAndWhipFlick() {
+        val portraitMetrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 440f,
+            ydpi = 440f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.6f,
+            smallestWidthDp = 392,
+            totalRamGb = 8f,
+            availRamGb = 4f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        val landscapeMetrics = portraitMetrics.copy(widthPx = 2400, heightPx = 1080)
+
+        // Portrait and Landscape must preserve exact same game span & °/mm pitch
+        assertEquals(
+            com.example.ffmusic.FfSensitivityCalculator.computeGameVerticalSpanMm(portraitMetrics),
+            com.example.ffmusic.FfSensitivityCalculator.computeGameVerticalSpanMm(landscapeMetrics),
+            0.01f
+        )
+
+        // Steady FPS & cool battery -> no artificial inflation (1.0f)
+        val steady = com.example.ffmusic.FfSensitivityCalculator.computeRealtimeCompensation(
+            liveFps = 120,
+            targetRefreshHz = 120f,
+            batteryTempTenthsC = 340,
+            previousEma = 1.0f
+        )
+        assertEquals(1.0f, steady, 0.001f)
+
+        // FPS drop (120Hz -> 60fps) + thermal 42.5°C -> smooth positive compensation (>1.0f)
+        val throttled = com.example.ffmusic.FfSensitivityCalculator.computeRealtimeCompensation(
+            liveFps = 60,
+            targetRefreshHz = 120f,
+            batteryTempTenthsC = 425,
+            previousEma = 1.0f
+        )
+        assertTrue("Expected compensation > 1.05 on 50% FPS drop + heat, got $throttled", throttled > 1.05f && throttled <= 1.26f)
+
+        // Gravity wrist-tilt: deadzone ignores micro-jitter <1.8 deg, real lean clamps within ±10°
+        assertEquals(
+            0f,
+            com.example.ffmusic.FfSensitivityCalculator.computeGravityTiltBiasDeg(0.1f, 9.8f, isLandscape = true, previousTiltDeg = 0f),
+            0.001f
+        )
+        val tilted = com.example.ffmusic.FfSensitivityCalculator.computeGravityTiltBiasDeg(
+            gx = 3.2f,
+            gy = 9.2f,
+            isLandscape = true,
+            previousTiltDeg = 0f
+        )
+        assertTrue("Expected positive clamped tilt bias, got $tilted", tilted > 1.0f && tilted <= 10f)
+
+        // Whip-flick calibration lowers General slightly vs slow-finish fade
+        val pxPerMm = 440f / 25.4f
+        val whipSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = 2f * pxPerMm,
+            dyPx = -19f * pxPerMm,
+            durationMs = 130L,
+            lateHalfAccelRatio = 1.55f
+        )
+        val fadeSwipe = whipSwipe.copy(lateHalfAccelRatio = 0.65f)
+        val whipProfile = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = portraitMetrics,
+            swipes = listOf(whipSwipe, whipSwipe, whipSwipe),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB
+        )
+        val fadeProfile = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = portraitMetrics,
+            swipes = listOf(fadeSwipe, fadeSwipe, fadeSwipe),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB
+        )
+        assertTrue(fadeProfile.general > whipProfile.general)
+    }
+
+    @Test
+    fun directionalRotationJHook_validatesLeftRightLeadAndVerdicts() {
+        assertEquals(
+            com.example.ffmusic.FfTargetMovement.CENTER_STILL,
+            com.example.ffmusic.FfTargetMovement.LEFT_RUN.next()
+        )
+        assertEquals(
+            com.example.ffmusic.FfTargetMovement.RIGHT_RUN,
+            com.example.ffmusic.FfTargetMovement.CENTER_STILL.next()
+        )
+        assertEquals(
+            com.example.ffmusic.FfTargetMovement.LEFT_RUN,
+            com.example.ffmusic.FfTargetMovement.RIGHT_RUN.next()
+        )
+
+        val closeLeftLead = com.example.ffmusic.FfSensitivityCalculator.computeDirectionalDragLeadDeg(
+            range = com.example.ffmusic.FfEngagementRange.CLOSE_10M,
+            movement = com.example.ffmusic.FfTargetMovement.LEFT_RUN
+        )
+        val longLeftLead = com.example.ffmusic.FfSensitivityCalculator.computeDirectionalDragLeadDeg(
+            range = com.example.ffmusic.FfEngagementRange.LONG_80M,
+            movement = com.example.ffmusic.FfTargetMovement.LEFT_RUN
+        )
+        val midRightLead = com.example.ffmusic.FfSensitivityCalculator.computeDirectionalDragLeadDeg(
+            range = com.example.ffmusic.FfEngagementRange.MID_35M,
+            movement = com.example.ffmusic.FfTargetMovement.RIGHT_RUN
+        )
+        assertTrue(closeLeftLead < longLeftLead && longLeftLead < 0f)
+        assertTrue(midRightLead > 0f)
+
+        val metrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 440f,
+            ydpi = 440f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.6f,
+            smallestWidthDp = 392,
+            totalRamGb = 8f,
+            availRamGb = 4f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        val pxPerMm = 440f / 25.4f
+
+        // Straight upward drag when enemy runs LEFT must warn TOO_CROOKED (body hit)
+        val straightUpSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = 0f,
+            dyPx = -14.5f * pxPerMm,
+            durationMs = 130L
+        )
+        val wrongDirEval = com.example.ffmusic.FfSensitivityCalculator.evaluateSingleSwipe(
+            sample = straightUpSwipe,
+            metrics = metrics,
+            targetDragMm = 14.5f,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M,
+            movement = com.example.ffmusic.FfTargetMovement.LEFT_RUN
+        )
+        assertEquals(com.example.ffmusic.FfSwipeVerdict.TOO_CROOKED, wrongDirEval.verdict)
+
+        // ~-14 deg Left J-Hook drag when enemy runs LEFT locks in HEADSHOT_LOCK
+        val leftHookSwipe = com.example.ffmusic.FfSwipeSample(
+            dxPx = -3.6f * pxPerMm,
+            dyPx = -14.5f * pxPerMm,
+            durationMs = 130L
+        )
+        val goodLeftEval = com.example.ffmusic.FfSensitivityCalculator.evaluateSingleSwipe(
+            sample = leftHookSwipe,
+            metrics = metrics,
+            targetDragMm = 14.5f,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M,
+            movement = com.example.ffmusic.FfTargetMovement.LEFT_RUN
+        )
+        assertEquals(com.example.ffmusic.FfSwipeVerdict.HEADSHOT_LOCK, goodLeftEval.verdict)
+    }
+
+    @Test
+    fun matchOutcomeTuner_scalesSensitivityAndDragArcCleanly() {
+        val metrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 440f,
+            ydpi = 440f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.6f,
+            smallestWidthDp = 392,
+            totalRamGb = 8f,
+            availRamGb = 4f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        val base = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB,
+            matchTuningLevel = 0,
+            customFireButtonPct = 0
+        )
+        val chestFixed = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB,
+            matchTuningLevel = 2,
+            customFireButtonPct = 58
+        )
+        val overFixed = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB,
+            matchTuningLevel = -2,
+            customFireButtonPct = 42
+        )
+
+        assertTrue(chestFixed.general > base.general)
+        assertTrue(overFixed.general < base.general)
+        assertEquals(58, chestFixed.recommendedFireButtonPct)
+        assertEquals(42, overFixed.recommendedFireButtonPct)
+
+        assertTrue(com.example.ffmusic.FfSensitivityCalculator.computeMatchDragScale(2) > 1.0f)
+        assertTrue(com.example.ffmusic.FfSensitivityCalculator.computeMatchDragScale(-2) < 1.0f)
+        assertTrue(
+            com.example.ffmusic.FfSensitivityCalculator.computeFireRingRadiusDp(60) >
+                com.example.ffmusic.FfSensitivityCalculator.computeFireRingRadiusDp(40)
+        )
+    }
+
+    @Test
+    fun perWeaponPhysics_cycleAndDragSpeedDifferAcrossGuns() {
+        val start = com.example.ffmusic.FfPlayStyle.ALL_ROUNDER
+        var cursor = start.next()
+        val visited = mutableListOf<com.example.ffmusic.FfPlayStyle>()
+        while (cursor != start) {
+            visited += cursor
+            cursor = cursor.next()
+        }
+        visited += cursor
+        assertEquals(com.example.ffmusic.FfPlayStyle.entries.size, visited.size)
+        assertEquals(com.example.ffmusic.FfPlayStyle.entries.toSet(), visited.toSet())
+
+        val metrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 440f,
+            ydpi = 440f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.6f,
+            smallestWidthDp = 392,
+            totalRamGb = 8f,
+            availRamGb = 4f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        val oneTapBallistics = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M
+        )
+        val smgBallistics = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.SMG_RUSH,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M
+        )
+        val arBallistics = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.AR_SPRAY,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M
+        )
+        val sniperBallistics = com.example.ffmusic.FfSensitivityCalculator.computeRangeBallistics(
+            generalSensitivity = 180,
+            redDotSensitivity = 165,
+            playStyle = com.example.ffmusic.FfPlayStyle.SNIPER,
+            metrics = metrics,
+            range = com.example.ffmusic.FfEngagementRange.MID_35M
+        )
+
+        assertTrue(oneTapBallistics.targetSpeedMmPerSec > smgBallistics.targetSpeedMmPerSec)
+        assertTrue(smgBallistics.targetSpeedMmPerSec > arBallistics.targetSpeedMmPerSec)
+        assertTrue(arBallistics.targetSpeedMmPerSec > sniperBallistics.targetSpeedMmPerSec)
+    }
 }
