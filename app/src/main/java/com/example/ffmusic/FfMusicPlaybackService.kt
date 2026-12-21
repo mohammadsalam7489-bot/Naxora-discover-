@@ -187,17 +187,23 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         scope.launch {
             FfLiveVisionBus.state.collectLatest { vision ->
                 val wasCombat = latestVisionState.combatActive
+                val wasLowHp = latestVisionState.lowHpAlert
                 val wasActive = latestVisionState.isActive
                 val wasInMatch = latestVisionState.inMatch
+                val wasBuy = latestVisionState.inBuyPhase
                 val wasSlot = latestVisionState.activeWeaponSlot
+                val wasClass = latestVisionState.weaponClass
                 latestVisionState = vision
-                if (wasCombat != vision.combatActive || wasActive != vision.isActive) {
+                if (wasCombat != vision.combatActive || wasLowHp != vision.lowHpAlert || wasActive != vision.isActive) {
                     exoPlayer?.volume = computeEffectiveVolume(currentPrefs, vision)
                 }
                 if (isSessionActive &&
                     (wasInMatch != vision.inMatch ||
                         wasActive != vision.isActive ||
-                        wasSlot != vision.activeWeaponSlot)
+                        wasBuy != vision.inBuyPhase ||
+                        wasCombat != vision.combatActive ||
+                        wasSlot != vision.activeWeaponSlot ||
+                        wasClass != vision.weaponClass)
                 ) {
                     floatingController?.showOrUpdate(currentPrefs, buildCurrentSnapshot())
                 }
@@ -589,7 +595,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     private fun computeEffectiveVolume(prefs: FfPreferencesState, vision: FfLiveVisionState): Float {
         if (prefs.footstepFocusActive && vision.isActive) {
             val safeBase = if (prefs.musicVolume > 0.18f) prefs.musicVolume else prefs.savedPreDuckVolume
-            return if (vision.combatActive) 0.12f else safeBase.coerceIn(0.20f, 1f)
+            return if (vision.combatActive || vision.lowHpAlert) 0.12f else safeBase.coerceIn(0.20f, 1f)
         }
         return prefs.musicVolume.coerceIn(0f, 1f)
     }
@@ -675,6 +681,53 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         scope.launch {
             FfMusicPreferencesStore.setDragArcPosition(applicationContext, xFraction, yFraction)
         }
+    }
+
+    override fun onAutoLocateFireButton() {
+        if (!FfLiveVisionBus.state.value.isActive) {
+            statusMessage = "Turn on 👁 Live Vision first"
+            publishStateAndRefreshUi(includeNotification = false)
+            return
+        }
+        FfLiveVisionService.requestAutoLocateFireButton(applicationContext)
+        statusMessage = "Snapped Drag-Ring to Fire Btn"
+        publishStateAndRefreshUi(includeNotification = false)
+    }
+
+    override fun onToggleCombatCleanMode() {
+        scope.launch {
+            val next = !currentPrefs.combatCleanMode
+            FfMusicPreferencesStore.setCombatCleanMode(applicationContext, next)
+            statusMessage = if (next) "Clean Combat HUD ON" else "Full HUD Always"
+            publishStateAndRefreshUi(includeNotification = false)
+        }
+    }
+
+    override fun onApplyMatchReportDelta(deltaStep: Int) {
+        scope.launch {
+            val updated = FfMusicPreferencesStore.applySensitivityDeltaFromReport(
+                context = applicationContext,
+                generalDelta = deltaStep,
+                markReportApplied = true
+            )
+            FfLiveVisionBus.lastMatchReport.value?.let { rep ->
+                FfLiveVisionBus.emitMatchReport(
+                    rep.copy(
+                        currentGeneral = updated.general,
+                        currentRedDot = updated.redDot,
+                        currentScope2x = updated.scope2x,
+                        currentScope4x = updated.scope4x,
+                        applied = true
+                    )
+                )
+            }
+            statusMessage = "Updated Gen ${updated.general} • RD ${updated.redDot}"
+            publishStateAndRefreshUi(includeNotification = false)
+        }
+    }
+
+    override fun onDismissMatchReport() {
+        FfLiveVisionBus.dismissMatchReport()
     }
 
     override fun onSearchOnline(query: String) {

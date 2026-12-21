@@ -109,7 +109,7 @@ data class FfPreferencesState(
     val trackOverrides: Map<String, FfTrackOverride> = emptyMap(),
     val crosshairEnabled: Boolean = true,
     val crosshairStyle: FfCrosshairStyle = FfCrosshairStyle.TACTICAL_DOT,
-    val crosshairAccent: FfIconAccent = FfIconAccent.CRIMSON_RED,
+    val crosshairAccent: FfIconAccent = FfIconAccent.NEON_CYAN,
     val crosshairSizeDp: Int = 18,
     val telemetryHudEnabled: Boolean = true,
     val dragArcGuideEnabled: Boolean = true,
@@ -128,7 +128,9 @@ data class FfPreferencesState(
     val customFireButtonPct: Int = 0,
     val cooldownHudEnabled: Boolean = true,
     val cooldownPresetSec: Int = 45,
-    val savedSensitivityJson: String = ""
+    val combatCleanMode: Boolean = true,
+    val savedSensitivityJson: String = "",
+    val lastMatchReportJson: String = ""
 )
 
 data class FfPlaybackSnapshot(

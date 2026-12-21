@@ -34,8 +34,11 @@ import kotlin.math.roundToInt
 /**
  * Dedicated [MediaProjection] Foreground Service (`foregroundServiceType = "mediaProjection"`)
  * sampling downscaled screen pixels on a background thread at ~12 fps:
- * 1. Center combat ROI -> red aim-lock reticle, Left/Right target drift, and visual stadia range (~m)
- * 2. Top-left unobstructed minimap ROI -> directional gunshot/footstep radar alerts (⬅/⬆/➡/⬇)
+ * 1. Center combat ROI -> red aim-lock, 360° damage crescent, Head/Body hit flashes & range (~m)
+ * 2. Top-left circular minimap ROI -> directional gunshot radar alerts (⬅/⬆/➡/⬇)
+ * 3. Bottom-center HP bar -> match verification & remaining HP % (Low-HP alert)
+ * 4. Top-right active weapon box -> Gun class (1-TAP / SMG / AR / FIST) & live ammo-flux recoil coach
+ * 5. Right-center CS Buy-Phase check & 1-tap Bottom-Right Fire Button auto-finder
  */
 class FfLiveVisionService : Service() {
 
@@ -50,6 +53,9 @@ class FfLiveVisionService : Service() {
     private var currentPrefs: FfPreferencesState = FfPreferencesState()
 
     @Volatile
+    private var pendingAutoLocateFireBtn = false
+
+    @Volatile
     private var lastAnalyzedAtMs = 0L
 
     @Volatile
@@ -62,16 +68,61 @@ class FfLiveVisionService : Service() {
     private var radarHoldUntilMs = 0L
 
     @Volatile
+    private var damageHoldUntilMs = 0L
+
+    @Volatile
+    private var hitHoldUntilMs = 0L
+
+    @Volatile
     private var inMatchHoldUntilMs = 0L
 
     @Volatile
     private var matchConsecutiveHits = 0
 
     @Volatile
+    private var lockConsecutiveHits = 0
+
+    @Volatile
+    private var radarConsecutiveHits = 0
+
+    @Volatile
     private var matchStartedAtMs = 0L
 
     @Volatile
     private var combatStartedAtMs = 0L
+
+    @Volatile
+    private var firingStartedAtMs = 0L
+
+    @Volatile
+    private var lastAmmoFluxAtMs = 0L
+
+    @Volatile
+    private var lastHitRecordedAtMs = 0L
+
+    @Volatile
+    private var lastRadarRecordedAtMs = 0L
+
+    @Volatile
+    private var wasInCombatBout = false
+
+    @Volatile
+    private var wasInMatch = false
+
+    @Volatile
+    private var matchHeadHits = 0
+
+    @Volatile
+    private var matchBodyHits = 0
+
+    @Volatile
+    private var matchFightsCount = 0
+
+    @Volatile
+    private var matchRadarAlertsCount = 0
+
+    @Volatile
+    private var lastPrimaryWeaponClass: FfWeaponClass = FfWeaponClass.UNKNOWN
 
     @Volatile
     private var latchedMovement: FfTargetMovement = FfTargetMovement.CENTER_STILL
@@ -86,15 +137,27 @@ class FfLiveVisionService : Service() {
     private var latchedRadar: FfRadarAlert = FfRadarAlert.NONE
 
     @Volatile
+    private var latchedDamageDir: FfRadarAlert = FfRadarAlert.NONE
+
+    @Volatile
+    private var latchedHitFeedback: FfHitFeedback = FfHitFeedback.NONE
+
+    @Volatile
     private var latchedWeaponSlot: FfWeaponSlot = FfWeaponSlot.UNKNOWN
 
+    @Volatile
+    private var latchedWeaponClass: FfWeaponClass = FfWeaponClass.UNKNOWN
+
     private var previousLuma: ByteArray? = null
+    private var previousAmmoMask: ByteArray? = null
     private var baselineRedRatio = 0f
     private var minimapBaselineRedRatio = 0f
     private var reusableRoiPixels = IntArray(0)
     private var reusableMinimapPixels = IntArray(0)
     private var reusableHpPixels = IntArray(0)
     private var reusableWeaponPixels = IntArray(0)
+    private var reusableBuyPixels = IntArray(0)
+    private var reusableFireLocatePixels = IntArray(0)
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -116,6 +179,12 @@ class FfLiveVisionService : Service() {
         when (intent?.action) {
             ACTION_STOP_VISION -> {
                 stopVisionCleanly()
+                return START_NOT_STICKY
+            }
+            ACTION_AUTO_LOCATE_FIRE_BUTTON -> {
+                if (mediaProjection != null) {
+                    pendingAutoLocateFireBtn = true
+                }
                 return START_NOT_STICKY
             }
             ACTION_START_VISION -> {
@@ -190,7 +259,7 @@ class FfLiveVisionService : Service() {
         return NotificationCompat.Builder(this, FfMusicRuntimeBus.CHANNEL_VISION_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("Naxora Live Aim & Radar Vision")
-            .setContentText("Tracking center reticle, visual range & minimap alerts")
+            .setContentText("Tracking aim lock, gun class, recoil cadence & match score")
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(0, "Stop Live Vision", stopPi)
@@ -275,10 +344,48 @@ class FfLiveVisionService : Service() {
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
+        val isLandscape = capW > capH
+        val prefs = currentPrefs
 
-        // 1. Center combat ROI (~36% width x ~44% height around crosshair)
-        val roiW = (capW * 0.36f).roundToInt().coerceIn(32, capW)
-        val roiH = (capH * 0.44f).roundToInt().coerceIn(32, capH)
+        // 0. Optional 1-shot Auto-Find Fire Button scan in bottom-right quadrant
+        if (pendingAutoLocateFireBtn && isLandscape) {
+            pendingAutoLocateFireBtn = false
+            val fStartXFrac = 0.68f
+            val fStartYFrac = 0.48f
+            val fWFrac = 0.30f
+            val fHFrac = 0.46f
+            val fW = (capW * fWFrac).roundToInt().coerceIn(28, capW / 2)
+            val fH = (capH * fHFrac).roundToInt().coerceIn(28, capH / 2)
+            val fStartX = (capW * fStartXFrac).roundToInt().coerceIn(0, (capW - fW).coerceAtLeast(0))
+            val fStartY = (capH * fStartYFrac).roundToInt().coerceIn(0, (capH - fH).coerceAtLeast(0))
+            if (reusableFireLocatePixels.size != fW * fH) {
+                reusableFireLocatePixels = IntArray(fW * fH)
+            }
+            extractArgbCrop(buffer, pixelStride, rowStride, fStartX, fStartY, fW, fH, reusableFireLocatePixels)
+            val located = FfLiveVisionAnalyzer.autoLocateFireButtonNormalized(
+                argbPixels = reusableFireLocatePixels,
+                cropW = fW,
+                cropH = fH,
+                cropStartXFrac = fStartXFrac,
+                cropStartYFrac = fStartYFrac,
+                cropWFrac = fWFrac,
+                cropHFrac = fHFrac
+            )
+            if (located.found) {
+                scope.launch {
+                    FfMusicPreferencesStore.saveAutoLocatedFireButton(
+                        context = applicationContext,
+                        xFraction = located.xFraction,
+                        yFraction = located.yFraction,
+                        pctSize = located.recommendedSizePct
+                    )
+                }
+            }
+        }
+
+        // 1. Tight center combat ROI (~24% width x ~28% height centered strictly on crosshair)
+        val roiW = (capW * 0.24f).roundToInt().coerceIn(24, capW)
+        val roiH = (capH * 0.28f).roundToInt().coerceIn(24, capH)
         val startX = ((capW - roiW) / 2).coerceAtLeast(0)
         val startY = ((capH - roiH) / 2).coerceAtLeast(0)
 
@@ -287,7 +394,6 @@ class FfLiveVisionService : Service() {
         }
         extractArgbCrop(buffer, pixelStride, rowStride, startX, startY, roiW, roiH, reusableRoiPixels)
 
-        val prefs = currentPrefs
         val hasRedSelfDot = prefs.crosshairEnabled &&
             (prefs.crosshairAccent == FfIconAccent.CRIMSON_RED || prefs.crosshairAccent == FfIconAccent.FIRE_ORANGE)
 
@@ -301,8 +407,6 @@ class FfLiveVisionService : Service() {
         )
         previousLuma = centerRes.nextLuma
         baselineRedRatio = centerRes.nextBaselineRedRatio
-
-        val isLandscape = capW > capH
 
         // 2. Top-left minimap radar ROI (active in landscape gameplay)
         val minimapRes = if (isLandscape) {
@@ -324,8 +428,9 @@ class FfLiveVisionService : Service() {
             FfLiveVisionAnalyzer.MinimapRadarResult(FfRadarAlert.NONE, 0f, minimapBaselineRedRatio, false)
         }
 
-        // 3. Bottom-center HP bar ROI & Top-right weapon slot HUD (landscape in-match verification)
-        val (hpBarDetected, weaponRes) = if (isLandscape) {
+        // 3. Bottom-center HP bar + fill %, Top-right active weapon box, & CS Buy-phase button
+        var buyButtonDetected = false
+        val (hpStatus, weaponRes) = if (isLandscape) {
             val hpW = (capW * 0.26f).roundToInt().coerceIn(16, capW / 2)
             val hpH = (capH * 0.11f).roundToInt().coerceIn(8, capH / 4)
             val hpStartX = ((capW - hpW) / 2).coerceAtLeast(0)
@@ -334,22 +439,41 @@ class FfLiveVisionService : Service() {
                 reusableHpPixels = IntArray(hpW * hpH)
             }
             extractArgbCrop(buffer, pixelStride, rowStride, hpStartX, hpStartY, hpW, hpH, reusableHpPixels)
-            val hasHp = FfLiveVisionAnalyzer.analyzeBottomHpBar(reusableHpPixels, hpW, hpH)
+            val hp = FfLiveVisionAnalyzer.analyzeBottomHpBarStatus(reusableHpPixels, hpW, hpH)
 
-            val wW = (capW * 0.22f).roundToInt().coerceIn(18, capW / 3)
-            val wH = (capH * 0.15f).roundToInt().coerceIn(10, capH / 4)
-            val wStartX = (capW - wW - (capW * 0.01f).roundToInt()).coerceAtLeast(0)
-            val wStartY = (capH * 0.13f).roundToInt().coerceIn(0, (capH - wH).coerceAtLeast(0))
+            val wW = (capW * 0.19f).roundToInt().coerceIn(20, capW / 3)
+            val wH = (capH * 0.11f).roundToInt().coerceIn(10, capH / 4)
+            val wStartX = (capW * 0.80f).roundToInt().coerceIn(0, (capW - wW).coerceAtLeast(0))
+            val wStartY = (capH * 0.02f).roundToInt().coerceIn(0, (capH - wH).coerceAtLeast(0))
             if (reusableWeaponPixels.size != wW * wH) {
                 reusableWeaponPixels = IntArray(wW * wH)
             }
             extractArgbCrop(buffer, pixelStride, rowStride, wStartX, wStartY, wW, wH, reusableWeaponPixels)
-            val wRes = FfLiveVisionAnalyzer.analyzeWeaponSlotBar(reusableWeaponPixels, wW, wH)
-            hasHp to wRes
+            val wRes = FfLiveVisionAnalyzer.analyzeTopActiveWeapon(
+                argbPixels = reusableWeaponPixels,
+                width = wW,
+                height = wH,
+                previousAmmoMask = previousAmmoMask
+            )
+            previousAmmoMask = wRes.nextAmmoMask
+
+            val bW = (capW * 0.09f).roundToInt().coerceIn(12, capW / 5)
+            val bH = (capH * 0.14f).roundToInt().coerceIn(12, capH / 4)
+            val bStartX = (capW * 0.57f).roundToInt().coerceIn(0, (capW - bW).coerceAtLeast(0))
+            val bStartY = (capH * 0.48f).roundToInt().coerceIn(0, (capH - bH).coerceAtLeast(0))
+            if (reusableBuyPixels.size != bW * bH) {
+                reusableBuyPixels = IntArray(bW * bH)
+            }
+            extractArgbCrop(buffer, pixelStride, rowStride, bStartX, bStartY, bW, bH, reusableBuyPixels)
+            buyButtonDetected = FfLiveVisionAnalyzer.analyzeBuyPhaseHud(reusableBuyPixels, bW, bH)
+
+            hp to wRes
         } else {
-            false to FfLiveVisionAnalyzer.WeaponBarAnalysisResult(FfWeaponSlot.UNKNOWN, false)
+            FfLiveVisionAnalyzer.HpBarStatus(false, 1.0f) to
+                FfLiveVisionAnalyzer.WeaponBarAnalysisResult(FfWeaponSlot.UNKNOWN, false)
         }
 
+        val hpBarDetected = hpStatus.hasHpBar
         val matchPositiveFrame = hpBarDetected || (minimapRes.hasMinimapStructure && weaponRes.hasWeaponHud)
         if (matchPositiveFrame) {
             matchConsecutiveHits = (matchConsecutiveHits + 1).coerceAtMost(10)
@@ -361,70 +485,208 @@ class FfLiveVisionService : Service() {
         }
 
         val inMatch = isLandscape && nowMs <= inMatchHoldUntilMs
+
+        // Detect end-of-match transition (inMatch true -> false) and emit real Post-Match Report!
+        if (wasInMatch && !inMatch) {
+            val prevElapsed = if (matchStartedAtMs > 0L) {
+                ((nowMs - matchStartedAtMs) / 1_000L).toInt().coerceAtLeast(1)
+            } else 0
+            val totalHits = matchHeadHits + matchBodyHits
+            if (prevElapsed >= 15 || totalHits >= 2) {
+                emitEndOfMatchReport(
+                    nowMs = nowMs,
+                    matchDurationSec = prevElapsed,
+                    headHits = matchHeadHits,
+                    bodyHits = matchBodyHits,
+                    fightsCount = matchFightsCount,
+                    radarCount = matchRadarAlertsCount,
+                    weaponLabel = lastPrimaryWeaponClass.takeIf { it != FfWeaponClass.UNKNOWN }?.shortLabel
+                        ?: latchedWeaponSlot.takeIf { it != FfWeaponSlot.UNKNOWN }?.shortLabel
+                        ?: "GUN",
+                    prefs = prefs
+                )
+            }
+        }
+        wasInMatch = inMatch
+
         if (inMatch) {
-            if (matchStartedAtMs == 0L) matchStartedAtMs = nowMs
+            if (matchStartedAtMs == 0L) {
+                matchStartedAtMs = nowMs
+                matchHeadHits = 0
+                matchBodyHits = 0
+                matchFightsCount = 0
+                matchRadarAlertsCount = 0
+                lastPrimaryWeaponClass = FfWeaponClass.UNKNOWN
+            }
             if (weaponRes.activeSlot != FfWeaponSlot.UNKNOWN) {
                 latchedWeaponSlot = weaponRes.activeSlot
+                latchedWeaponClass = weaponRes.weaponClass
+                if (weaponRes.weaponClass != FfWeaponClass.MELEE_FIST &&
+                    weaponRes.weaponClass != FfWeaponClass.UNKNOWN
+                ) {
+                    lastPrimaryWeaponClass = weaponRes.weaponClass
+                }
             }
         } else {
             matchStartedAtMs = 0L
             combatStartedAtMs = 0L
+            firingStartedAtMs = 0L
+            lastAmmoFluxAtMs = 0L
+            lockConsecutiveHits = 0
+            radarConsecutiveHits = 0
             lockLatchUntilMs = 0L
             radarHoldUntilMs = 0L
+            damageHoldUntilMs = 0L
+            hitHoldUntilMs = 0L
             combatHoldUntilMs = 0L
+            wasInCombatBout = false
             latchedWeaponSlot = FfWeaponSlot.UNKNOWN
+            latchedWeaponClass = FfWeaponClass.UNKNOWN
             latchedRadar = FfRadarAlert.NONE
+            latchedDamageDir = FfRadarAlert.NONE
+            latchedHitFeedback = FfHitFeedback.NONE
+            latchedMeters = null
         }
 
-        if (inMatch && centerRes.enemyLocked) {
-            lockLatchUntilMs = nowMs + LOCK_HOLD_MS
-            latchedMovement = centerRes.suggestedMovement
-            latchedRange = centerRes.detectedRange
-            latchedMeters = centerRes.estimatedMeters
+        val inBuyPhase = inMatch && buyButtonDetected && !centerRes.enemyLocked
+
+        // Enemy Lock (2 consecutive frames required)
+        if (inMatch && !inBuyPhase && centerRes.enemyLocked) {
+            lockConsecutiveHits = (lockConsecutiveHits + 1).coerceAtMost(10)
+            if (lockConsecutiveHits >= 2) {
+                lockLatchUntilMs = nowMs + LOCK_HOLD_MS
+                latchedMovement = centerRes.suggestedMovement
+                latchedRange = centerRes.detectedRange
+                latchedMeters = centerRes.estimatedMeters
+            }
+        } else {
+            lockConsecutiveHits = 0
         }
-        if (inMatch && minimapRes.alert != FfRadarAlert.NONE) {
-            radarHoldUntilMs = nowMs + RADAR_HOLD_MS
-            latchedRadar = minimapRes.alert
+
+        // Minimap Radar Alert (2 consecutive frames required, suppressed during CS Buy Phase)
+        if (inMatch && !inBuyPhase && minimapRes.alert != FfRadarAlert.NONE) {
+            radarConsecutiveHits = (radarConsecutiveHits + 1).coerceAtMost(10)
+            if (radarConsecutiveHits >= 2) {
+                radarHoldUntilMs = nowMs + RADAR_HOLD_MS
+                latchedRadar = minimapRes.alert
+                if (nowMs - lastRadarRecordedAtMs >= 1_500L) {
+                    lastRadarRecordedAtMs = nowMs
+                    matchRadarAlertsCount++
+                }
+            }
+        } else {
+            radarConsecutiveHits = 0
         }
-        if (inMatch && (centerRes.enemyLocked || minimapRes.alert != FfRadarAlert.NONE)) {
+
+        // 360° Off-Screen Damage Crescent
+        if (inMatch && !inBuyPhase && centerRes.damageDirection != FfRadarAlert.NONE) {
+            damageHoldUntilMs = nowMs + DAMAGE_HOLD_MS
+            latchedDamageDir = centerRes.damageDirection
+        }
+
+        // Hit-Confirm Popup Tally (Head Red vs Body White)
+        if (inMatch && !inBuyPhase && centerRes.hitFeedback != FfHitFeedback.NONE) {
+            hitHoldUntilMs = nowMs + HIT_HOLD_MS
+            latchedHitFeedback = centerRes.hitFeedback
+            if (nowMs - lastHitRecordedAtMs >= 550L) {
+                lastHitRecordedAtMs = nowMs
+                when (centerRes.hitFeedback) {
+                    FfHitFeedback.HEADSHOT_CONFIRMED -> matchHeadHits++
+                    FfHitFeedback.BODY_CHEST_HIT -> matchBodyHits++
+                    FfHitFeedback.NONE -> Unit
+                }
+            }
+        }
+
+        // Recoil Bloom & Fire-Tap Cadence Coach (via real top-right ammo counter pixel flux)
+        if (inMatch && !inBuyPhase && weaponRes.ammoChanged) {
+            lastAmmoFluxAtMs = nowMs
+            if (firingStartedAtMs == 0L) {
+                firingStartedAtMs = nowMs
+            }
+        } else if (nowMs - lastAmmoFluxAtMs > 300L) {
+            firingStartedAtMs = 0L
+        }
+
+        val activeStyleForWeapon = if (prefs.selectedPlayStyle == FfPlayStyle.ALL_ROUNDER &&
+            latchedWeaponClass != FfWeaponClass.UNKNOWN
+        ) {
+            latchedWeaponClass.suggestedStyle
+        } else {
+            prefs.selectedPlayStyle
+        }
+
+        val recoilState = when {
+            !inMatch || inBuyPhase || firingStartedAtMs == 0L -> FfRecoilCoachState.READY
+            activeStyleForWeapon == FfPlayStyle.ONE_TAP || activeStyleForWeapon == FfPlayStyle.SNIPER ->
+                FfRecoilCoachState.SWAP_GLOO
+            (nowMs - firingStartedAtMs) >= 340L -> FfRecoilCoachState.RESET_NOW
+            else -> FfRecoilCoachState.BURST_FIRING
+        }
+
+        val lowHpAlert = inMatch && hpStatus.hasHpBar && hpStatus.hpFraction < 0.36f
+        val confirmedLockNow = inMatch && !inBuyPhase && centerRes.enemyLocked && lockConsecutiveHits >= 2
+        val confirmedRadarNow = inMatch && !inBuyPhase && minimapRes.alert != FfRadarAlert.NONE && radarConsecutiveHits >= 2
+        val confirmedDmgNow = inMatch && !inBuyPhase && centerRes.damageDirection != FfRadarAlert.NONE
+
+        if (confirmedLockNow || confirmedRadarNow || confirmedDmgNow || lowHpAlert) {
             combatHoldUntilMs = nowMs + COMBAT_DUCK_HOLD_MS
         }
 
-        val effectiveLocked = inMatch && (centerRes.enemyLocked || nowMs <= lockLatchUntilMs)
-        val effectiveMovement = if (inMatch && centerRes.enemyLocked) {
+        val effectiveLocked = inMatch && !inBuyPhase && (confirmedLockNow || nowMs <= lockLatchUntilMs)
+        val effectiveMovement = if (confirmedLockNow) {
             centerRes.suggestedMovement
         } else if (inMatch && nowMs <= lockLatchUntilMs) {
             latchedMovement
         } else {
             centerRes.suggestedMovement
         }
-        val effectiveRange = if (inMatch && centerRes.enemyLocked) {
+        val effectiveRange = if (confirmedLockNow) {
             centerRes.detectedRange
         } else if (inMatch && nowMs <= lockLatchUntilMs) {
             latchedRange
         } else {
             prefs.activeRange
         }
-        val effectiveMeters = if (inMatch && centerRes.enemyLocked) {
+        val effectiveMeters = if (confirmedLockNow) {
             centerRes.estimatedMeters
         } else if (inMatch && nowMs <= lockLatchUntilMs) {
             latchedMeters
         } else {
             null
         }
-        val effectiveRadar = if (inMatch && minimapRes.alert != FfRadarAlert.NONE) {
+        val effectiveRadar = if (confirmedRadarNow) {
             minimapRes.alert
-        } else if (inMatch && nowMs <= radarHoldUntilMs) {
+        } else if (inMatch && !inBuyPhase && nowMs <= radarHoldUntilMs) {
             latchedRadar
         } else {
             FfRadarAlert.NONE
         }
-        val combatActive = inMatch && (effectiveLocked || effectiveRadar != FfRadarAlert.NONE || nowMs <= combatHoldUntilMs)
+        val effectiveDamageDir = if (confirmedDmgNow) {
+            centerRes.damageDirection
+        } else if (inMatch && !inBuyPhase && nowMs <= damageHoldUntilMs) {
+            latchedDamageDir
+        } else {
+            FfRadarAlert.NONE
+        }
+        val effectiveHitFeedback = if (inMatch && nowMs <= hitHoldUntilMs) {
+            latchedHitFeedback
+        } else {
+            FfHitFeedback.NONE
+        }
+
+        val combatActive = inMatch && (effectiveLocked || effectiveRadar != FfRadarAlert.NONE || effectiveDamageDir != FfRadarAlert.NONE || lowHpAlert || nowMs <= combatHoldUntilMs)
         if (combatActive) {
             if (combatStartedAtMs == 0L) combatStartedAtMs = nowMs
+            if (!wasInCombatBout) {
+                wasInCombatBout = true
+                matchFightsCount++
+            }
         } else {
             combatStartedAtMs = 0L
+            wasInCombatBout = false
         }
+
         val matchElapsedSec = if (inMatch && matchStartedAtMs > 0L) {
             ((nowMs - matchStartedAtMs) / 1_000L).toInt().coerceAtLeast(0)
         } else {
@@ -436,12 +698,20 @@ class FfLiveVisionService : Service() {
             0
         }
 
+        val totalRecordedHits = matchHeadHits + matchBodyHits
+        val liveTuningHint = if (totalRecordedHits >= 3 && (matchHeadHits * 100 / totalRecordedHits) <= 35) {
+            "BODY LOCK • DRAG ↑ FASTER"
+        } else {
+            null
+        }
+
         val prompt = FfLiveVisionAnalyzer.buildQteActionPrompt(
             enemyLocked = effectiveLocked,
             movement = effectiveMovement,
-            playStyle = prefs.selectedPlayStyle,
+            playStyle = activeStyleForWeapon,
             inMatch = inMatch,
-            activeWeaponSlot = latchedWeaponSlot
+            activeWeaponSlot = latchedWeaponSlot,
+            recoilState = recoilState
         )
 
         FfLiveVisionBus.update(
@@ -455,6 +725,16 @@ class FfLiveVisionService : Service() {
                 radarAlert = effectiveRadar,
                 combatActive = combatActive,
                 activeWeaponSlot = latchedWeaponSlot,
+                weaponClass = latchedWeaponClass,
+                hitFeedback = effectiveHitFeedback,
+                recoilState = recoilState,
+                damageDirection = effectiveDamageDir,
+                hpFraction = hpStatus.hpFraction,
+                lowHpAlert = lowHpAlert,
+                inBuyPhase = inBuyPhase,
+                matchHeadHits = matchHeadHits,
+                matchBodyHits = matchBodyHits,
+                liveTuningHint = liveTuningHint,
                 matchElapsedSec = matchElapsedSec,
                 combatElapsedSec = combatElapsedSec,
                 confidence = if (inMatch) centerRes.confidence else 0f,
@@ -464,6 +744,43 @@ class FfLiveVisionService : Service() {
                 lastUpdatedMs = nowMs
             )
         )
+    }
+
+    private fun emitEndOfMatchReport(
+        nowMs: Long,
+        matchDurationSec: Int,
+        headHits: Int,
+        bodyHits: Int,
+        fightsCount: Int,
+        radarCount: Int,
+        weaponLabel: String,
+        prefs: FfPreferencesState
+    ) {
+        val metrics = FfHardwareInspector.readHardwareMetrics(applicationContext)
+        val currentProfile = FfSensitivityCalculator.deserializeProfile(prefs.savedSensitivityJson)
+            ?: FfSensitivityCalculator.calculateProfile(
+                metrics = metrics,
+                swipes = emptyList(),
+                playStyle = prefs.selectedPlayStyle,
+                clawMode = prefs.selectedClawMode,
+                activeRange = prefs.activeRange,
+                matchTuningLevel = prefs.matchTuningLevel,
+                customFireButtonPct = prefs.customFireButtonPct
+            )
+        val report = FfMatchReportAdvisor.buildReport(
+            nowMs = nowMs,
+            matchDurationSec = matchDurationSec,
+            headHits = headHits,
+            bodyHits = bodyHits,
+            fightsCount = fightsCount,
+            radarAlertsCount = radarCount,
+            primaryWeaponLabel = weaponLabel,
+            currentProfile = currentProfile
+        )
+        FfLiveVisionBus.emitMatchReport(report)
+        scope.launch {
+            FfMusicPreferencesStore.saveLastMatchReport(applicationContext, report)
+        }
     }
 
     private fun extractArgbCrop(
@@ -520,8 +837,30 @@ class FfLiveVisionService : Service() {
         captureThread = null
         captureHandler = null
         previousLuma = null
+        previousAmmoMask = null
         baselineRedRatio = 0f
         minimapBaselineRedRatio = 0f
+        matchConsecutiveHits = 0
+        lockConsecutiveHits = 0
+        radarConsecutiveHits = 0
+        inMatchHoldUntilMs = 0L
+        lockLatchUntilMs = 0L
+        radarHoldUntilMs = 0L
+        damageHoldUntilMs = 0L
+        hitHoldUntilMs = 0L
+        combatHoldUntilMs = 0L
+        matchStartedAtMs = 0L
+        combatStartedAtMs = 0L
+        firingStartedAtMs = 0L
+        lastAmmoFluxAtMs = 0L
+        wasInMatch = false
+        wasInCombatBout = false
+        latchedWeaponSlot = FfWeaponSlot.UNKNOWN
+        latchedWeaponClass = FfWeaponClass.UNKNOWN
+        latchedRadar = FfRadarAlert.NONE
+        latchedDamageDir = FfRadarAlert.NONE
+        latchedHitFeedback = FfHitFeedback.NONE
+        latchedMeters = null
     }
 
     private fun stopVisionCleanly() {
@@ -534,13 +873,16 @@ class FfLiveVisionService : Service() {
     companion object {
         const val ACTION_START_VISION = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_START_VISION"
         const val ACTION_STOP_VISION = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_STOP_VISION"
+        const val ACTION_AUTO_LOCATE_FIRE_BUTTON = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_AUTO_LOCATE_FIRE_BUTTON"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
 
         private const val FRAME_INTERVAL_MS = 85L
-        private const val LOCK_HOLD_MS = 480L
-        private const val RADAR_HOLD_MS = 1_200L
-        private const val COMBAT_DUCK_HOLD_MS = 3_800L
+        private const val LOCK_HOLD_MS = 450L
+        private const val RADAR_HOLD_MS = 900L
+        private const val DAMAGE_HOLD_MS = 800L
+        private const val HIT_HOLD_MS = 700L
+        private const val COMBAT_DUCK_HOLD_MS = 1_500L
         private const val MATCH_HOLD_MS = 3_500L
 
         fun stop(context: Context) {
@@ -552,6 +894,16 @@ class FfLiveVisionService : Service() {
                 )
             }
             FfLiveVisionBus.reset()
+        }
+
+        fun requestAutoLocateFireButton(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, FfLiveVisionService::class.java).apply {
+                        action = ACTION_AUTO_LOCATE_FIRE_BUTTON
+                    }
+                )
+            }
         }
 
         fun startWithResult(context: Context, resultCode: Int, data: Intent) {

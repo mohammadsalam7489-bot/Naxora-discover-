@@ -60,7 +60,9 @@ class FfProHudOverlays(
     private val context: Context,
     private val onDragArcPositionSaved: (Float, Float) -> Unit,
     private val onTargetMovementSelected: (FfTargetMovement) -> Unit = {},
-    private val onLockDragArc: () -> Unit = {}
+    private val onLockDragArc: () -> Unit = {},
+    private val onApplyMatchReportDelta: (Int) -> Unit = {},
+    private val onDismissMatchReport: () -> Unit = {}
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -177,6 +179,15 @@ class FfProHudOverlays(
     private var lastObservedVisionInMatch: Boolean? = null
     private var lastObservedVisionActive: Boolean? = null
     private var lastObservedWeaponSlot: FfWeaponSlot? = null
+    private var lastObservedWeaponClass: FfWeaponClass? = null
+
+    // 6. Post-Match Score & Sensitivity Adjuster floating card
+    private var matchReportView: LinearLayout? = null
+    private var matchReportParams: WindowManager.LayoutParams? = null
+    private var isMatchReportAttached = false
+    private var latestMatchReport: FfMatchReport? = null
+    private var reportScope: CoroutineScope? = null
+    private var reportJob: Job? = null
 
     fun showOrUpdate(prefs: FfPreferencesState) {
         latestPrefs = prefs
@@ -220,6 +231,7 @@ class FfProHudOverlays(
         hideDragArc()
         hideDirPill()
         hideCooldown()
+        hideMatchReportOverlay()
     }
 
     private fun shouldShowCombatOverlays(
@@ -241,6 +253,9 @@ class FfProHudOverlays(
             visionState.isActive &&
             visionState.inMatch
         ) {
+            if (visionState.weaponClass != FfWeaponClass.UNKNOWN) {
+                return visionState.weaponClass.suggestedStyle
+            }
             return when (visionState.activeWeaponSlot) {
                 FfWeaponSlot.SLOT_1_PRIMARY -> FfPlayStyle.AR_SPRAY
                 FfWeaponSlot.SLOT_2_SECONDARY -> FfPlayStyle.SMG_RUSH
@@ -248,6 +263,17 @@ class FfProHudOverlays(
             }
         }
         return prefs.selectedPlayStyle
+    }
+
+    private fun syncCleanModeAlpha(prefs: FfPreferencesState, vState: FfLiveVisionState) {
+        val fade = prefs.combatCleanMode &&
+            vState.isActive &&
+            vState.inMatch &&
+            (vState.enemyLocked || vState.combatActive)
+        val alphaVal = if (fade) 0.20f else 1.0f
+        telemetryView?.alpha = alphaVal
+        cooldownView?.alpha = alphaVal
+        dirPillView?.alpha = alphaVal
     }
 
     private fun syncVisionObserver(shouldObserve: Boolean) {
@@ -258,15 +284,19 @@ class FfProHudOverlays(
                 FfLiveVisionBus.state.collectLatest { vState ->
                     val transitionChanged = lastObservedVisionInMatch != vState.inMatch ||
                         lastObservedVisionActive != vState.isActive
-                    val slotChanged = lastObservedWeaponSlot != vState.activeWeaponSlot
+                    val slotChanged = lastObservedWeaponSlot != vState.activeWeaponSlot ||
+                        lastObservedWeaponClass != vState.weaponClass
                     lastObservedVisionInMatch = vState.inMatch
                     lastObservedVisionActive = vState.isActive
                     lastObservedWeaponSlot = vState.activeWeaponSlot
+                    lastObservedWeaponClass = vState.weaponClass
                     latestVisionState = vState
 
                     if (transitionChanged || slotChanged) {
                         showOrUpdate(latestPrefs)
+                        refreshMatchReportVisibility()
                     }
+                    syncCleanModeAlpha(latestPrefs, vState)
                     if (isCrosshairAttached) {
                         crosshairView?.updateLiveVision(vState)
                     }
@@ -312,14 +342,27 @@ class FfProHudOverlays(
                     }
                 }
             }
+            val rScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            reportScope = rScope
+            reportJob = rScope.launch {
+                FfLiveVisionBus.lastMatchReport.collectLatest { rep ->
+                    latestMatchReport = rep
+                    refreshMatchReportVisibility()
+                }
+            }
         } else if (!shouldObserve && visionJob != null) {
             visionJob?.cancel()
             visionJob = null
             visionScope?.cancel()
             visionScope = null
+            reportJob?.cancel()
+            reportJob = null
+            reportScope?.cancel()
+            reportScope = null
             lastObservedVisionInMatch = null
             lastObservedVisionActive = null
             lastObservedWeaponSlot = null
+            lastObservedWeaponClass = null
         }
     }
 
@@ -584,8 +627,11 @@ class FfProHudOverlays(
         val batStr = pct?.let { "${it}%" } ?: "--%"
 
         val color = when {
+            latestVisionState.isActive && latestVisionState.lowHpAlert -> Color.parseColor("#FF4D5A")
             latestVisionState.isActive && latestVisionState.enemyLocked -> Color.parseColor("#24E38B")
-            latestVisionState.isActive && latestVisionState.radarAlert != FfRadarAlert.NONE -> Color.parseColor("#FBBF24")
+            latestVisionState.isActive && latestVisionState.inBuyPhase -> Color.parseColor("#38BDF8")
+            latestVisionState.isActive && (latestVisionState.radarAlert != FfRadarAlert.NONE || latestVisionState.damageDirection != FfRadarAlert.NONE) ->
+                Color.parseColor("#FBBF24")
             (currentPingMs ?: 40) > 130 || (tempTenths > 430) -> Color.parseColor("#FF6B6B")
             (currentPingMs ?: 40) > 75 || (tempTenths > 395) -> Color.parseColor("#FBBF24")
             else -> Color.parseColor("#34D399")
@@ -594,27 +640,37 @@ class FfProHudOverlays(
         val visionSuffix = if (latestVisionState.isActive) {
             if (!latestVisionState.inMatch) {
                 " • 🏠 LOBBY"
+            } else if (latestVisionState.inBuyPhase) {
+                " • 🛒 BUY"
             } else {
-                val slotTag = if (latestVisionState.activeWeaponSlot != FfWeaponSlot.UNKNOWN) {
-                    " ${latestVisionState.activeWeaponSlot.shortLabel}"
-                } else {
-                    ""
+                val slotTag = when {
+                    latestVisionState.weaponClass != FfWeaponClass.UNKNOWN ->
+                        " ${latestVisionState.weaponClass.badgeIcon}${latestVisionState.weaponClass.shortLabel}"
+                    latestVisionState.activeWeaponSlot == FfWeaponSlot.SLOT_1_PRIMARY -> " 🔫GUN"
+                    latestVisionState.activeWeaponSlot == FfWeaponSlot.SLOT_2_SECONDARY -> " 🔫CQC"
+                    latestVisionState.activeWeaponSlot == FfWeaponSlot.SLOT_3_MELEE -> " ✊FIST"
+                    else -> ""
                 }
-                val radarTag = if (latestVisionState.radarAlert != FfRadarAlert.NONE) {
-                    " ⚠${latestVisionState.radarAlert.arrow}"
-                } else {
-                    ""
+                val hpTag = if (latestVisionState.lowHpAlert) {
+                    " 🛡${(latestVisionState.hpFraction * 100f).roundToInt()}%"
+                } else ""
+                val radarTag = when {
+                    latestVisionState.damageDirection != FfRadarAlert.NONE -> " 💥${latestVisionState.damageDirection.arrow}"
+                    latestVisionState.radarAlert != FfRadarAlert.NONE -> " ⚠${latestVisionState.radarAlert.arrow}"
+                    else -> ""
                 }
                 val rangeTag = if (latestVisionState.enemyLocked && latestVisionState.estimatedMeters != null) {
                     " ⚡~${latestVisionState.estimatedMeters}m"
-                } else if (radarTag.isEmpty()) {
+                } else if (radarTag.isEmpty() && hpTag.isEmpty()) {
                     " 👁"
                 } else {
                     ""
                 }
+                val scoreTag = if (latestVisionState.matchHeadHits + latestVisionState.matchBodyHits > 0) {
+                    " H${latestVisionState.matchHeadHits}/B${latestVisionState.matchBodyHits}"
+                } else ""
                 val duckTag = if (latestPrefs.footstepFocusActive && latestVisionState.combatActive) " 👣" else ""
-                val compTag = if (compBonusPct >= 2) " +${compBonusPct}%" else ""
-                " •$slotTag$rangeTag$radarTag$duckTag$compTag"
+                " •$slotTag$hpTag$rangeTag$radarTag$scoreTag$duckTag"
             }
         } else {
             if (compBonusPct >= 2) " • +${compBonusPct}%" else ""
@@ -625,7 +681,7 @@ class FfProHudOverlays(
 
     private fun defaultTelemetryPos(screenW: Int, screenH: Int): Pair<Int, Int> {
         return if (screenW > screenH) {
-            (screenW * 0.195f).roundToInt() to dp(8)
+            (screenW * 0.175f).roundToInt() to dp(4)
         } else {
             dp(14) to (screenH * 0.055f).roundToInt().coerceAtLeast(dp(24))
         }
@@ -633,7 +689,7 @@ class FfProHudOverlays(
 
     private fun defaultCooldownPos(screenW: Int, screenH: Int): Pair<Int, Int> {
         return if (screenW > screenH) {
-            (screenW * 0.195f).roundToInt() to dp(36)
+            (screenW * 0.175f).roundToInt() to dp(28)
         } else {
             dp(14) to (screenH * 0.12f).roundToInt().coerceAtLeast(dp(56))
         }
@@ -943,7 +999,7 @@ class FfProHudOverlays(
                 }
             }
 
-            // Default cleanly at top-center below Quick Settings, clear of weapon reload box
+            // Default neatly right of scoreboard, clear of Objective banner & reload box
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -954,8 +1010,8 @@ class FfProHudOverlays(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = ((screenW - dp(138)) / 2).coerceAtLeast(dp(12))
-                y = (screenH * 0.115f).roundToInt().coerceAtLeast(dp(42))
+                x = (screenW * 0.58f).roundToInt().coerceIn(dp(12), (screenW - dp(156)).coerceAtLeast(dp(12)))
+                y = dp(32)
                 applyCutoutShortEdges()
             }
 
@@ -1038,8 +1094,8 @@ class FfProHudOverlays(
                 lastDirScreenW = screenW
                 lastDirScreenH = screenH
                 dirPillParams?.let { p ->
-                    p.x = ((screenW - dp(138)) / 2).coerceAtLeast(dp(12))
-                    p.y = (screenH * 0.115f).roundToInt().coerceAtLeast(dp(42))
+                    p.x = (screenW * 0.58f).roundToInt().coerceIn(dp(12), (screenW - dp(156)).coerceAtLeast(dp(12)))
+                    p.y = dp(32)
                     dirPillView?.let { v -> runCatching { windowManager.updateViewLayout(v, p) } }
                 }
             }
@@ -1058,18 +1114,23 @@ class FfProHudOverlays(
         dirVisionBadge?.apply {
             visibility = if (vState.isActive) View.VISIBLE else View.GONE
             text = when {
+                vState.lowHpAlert -> "🛡LOW"
+                vState.inBuyPhase -> "🛒BUY"
                 vState.enemyLocked && vState.estimatedMeters != null -> "⚡~${vState.estimatedMeters}m"
                 vState.enemyLocked -> "⚡"
+                vState.damageDirection != FfRadarAlert.NONE -> "💥${vState.damageDirection.arrow}"
                 vState.radarAlert != FfRadarAlert.NONE -> "⚠${vState.radarAlert.arrow}"
+                vState.weaponClass != FfWeaponClass.UNKNOWN -> "${vState.weaponClass.badgeIcon}${vState.weaponClass.shortLabel}"
                 vState.activeWeaponSlot == FfWeaponSlot.SLOT_3_MELEE -> "✊FIST"
                 vState.activeWeaponSlot != FfWeaponSlot.UNKNOWN -> "👁${vState.activeWeaponSlot.shortLabel}"
                 else -> "👁"
             }
             setTextColor(
                 when {
+                    vState.lowHpAlert || vState.damageDirection != FfRadarAlert.NONE -> Color.parseColor("#FF4D5A")
                     vState.enemyLocked -> Color.parseColor("#24E38B")
                     vState.radarAlert != FfRadarAlert.NONE -> Color.parseColor("#FBBF24")
-                    vState.activeWeaponSlot == FfWeaponSlot.SLOT_3_MELEE -> Color.parseColor("#FFD166")
+                    vState.weaponClass == FfWeaponClass.MELEE_FIST -> Color.parseColor("#FFD166")
                     else -> Color.parseColor("#38BDF8")
                 }
             )
@@ -1255,6 +1316,10 @@ class FfProHudOverlays(
         }
         pill.text = when {
             isCooldownRunning -> "⏱ CD ${cooldownRemainingSec}s"
+            isMatchLive && vState.lowHpAlert -> "🛡 LOW HP • MEDKIT / GLOO!"
+            isMatchLive && vState.inBuyPhase -> "🛒 BUY PHASE • ${formatMatchClock(vState.matchElapsedSec)}"
+            isMatchLive && vState.damageDirection != FfRadarAlert.NONE ->
+                "💥 HIT ${vState.damageDirection.arrow} ${vState.damageDirection.label}"
             isMatchLive && vState.combatActive -> {
                 val duckMark = if (latestPrefs.footstepFocusActive) " 👣" else ""
                 "⚔ FIGHT ${vState.combatElapsedSec}s$duckMark"
@@ -1263,7 +1328,8 @@ class FfProHudOverlays(
                 "⚠ ${vState.radarAlert.arrow} ${vState.radarAlert.label} • ${formatMatchClock(vState.matchElapsedSec)}"
             }
             isMatchLive -> {
-                "🟢 ${formatMatchClock(vState.matchElapsedSec)} • CD ${cooldownPresetSec}s"
+                val hint = vState.liveTuningHint
+                if (hint != null) "💡 $hint" else "🟢 ${formatMatchClock(vState.matchElapsedSec)} • CD ${cooldownPresetSec}s"
             }
             else -> "⏱ ${cooldownPresetSec}s TAP"
         }
@@ -1287,6 +1353,152 @@ class FfProHudOverlays(
         cooldownView = null
         cooldownParams = null
         isCooldownAttached = false
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Post-Match Score & Sensitivity Adjuster Floating Overlay
+    // -------------------------------------------------------------------------
+    private fun refreshMatchReportVisibility() {
+        val report = latestMatchReport
+        val shouldShow = report != null &&
+            !latestVisionState.inMatch &&
+            FfPermissionHelper.hasOverlayPermission(context)
+        if (shouldShow && report != null) {
+            showOrUpdateMatchReportOverlay(report)
+        } else {
+            hideMatchReportOverlay()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showOrUpdateMatchReportOverlay(report: FfMatchReport) {
+        hideMatchReportOverlay()
+        val (screenW, _) = readFullscreenBounds()
+        val cardW = dp(288).coerceAtMost((screenW * 0.86f).roundToInt())
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            elevation = dp(12).toFloat()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#EE090E1C"))
+                setStroke(dp(1), Color.parseColor("#2CE6FF"))
+            }
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTxt = TextView(context).apply {
+            text = "🏆 MATCH SCORE • ${report.headshotRatePct}% HS (${report.headHits}H / ${report.bodyHits}B)"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#24E38B"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = TextView(context).apply {
+            text = "✕"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setOnClickListener { onDismissMatchReport() }
+        }
+        headerRow.addView(titleTxt)
+        headerRow.addView(closeBtn)
+        card.addView(headerRow)
+
+        val verdictTxt = TextView(context).apply {
+            text = "${report.verdictTitle}: ${report.verdictTip}"
+            textSize = 9.8f
+            setTextColor(Color.parseColor("#DCE6FA"))
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        card.addView(verdictTxt)
+
+        val numsTxt = TextView(context).apply {
+            val statusMark = if (report.applied) "✓ SAVED" else "SUGGESTED"
+            text = "$statusMark: Gen ${report.currentGeneral}→${report.suggestedGeneral} | " +
+                "RD ${report.currentRedDot}→${report.suggestedRedDot} | " +
+                "2x ${report.suggestedScope2x} | 4x ${report.suggestedScope4x}"
+            textSize = 9.6f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFD166"))
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        card.addView(numsTxt)
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun makeReportBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
+            return TextView(context).apply {
+                text = label
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor(fgHex))
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(8).toFloat()
+                    setColor(Color.parseColor(bgHex))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(5)
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+        btnRow.addView(makeReportBtn("-2 Slow", "#182236", "#2CE6FF") { onApplyMatchReportDelta(-2) })
+        val applyLabel = if (report.recommendedDelta == 0) {
+            "✓ Keep"
+        } else if (report.recommendedDelta > 0) {
+            "Apply +${report.recommendedDelta}"
+        } else {
+            "Apply ${report.recommendedDelta}"
+        }
+        btnRow.addView(makeReportBtn(applyLabel, "#24E38B", "#04120B") { onApplyMatchReportDelta(report.recommendedDelta) })
+        btnRow.addView(makeReportBtn("+2 Fast", "#182236", "#FFD166") { onApplyMatchReportDelta(+2) })
+        card.addView(btnRow)
+
+        val params = WindowManager.LayoutParams(
+            cardW,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(16)
+            y = dp(48)
+            applyCutoutShortEdges()
+        }
+
+        val added = runCatching {
+            windowManager.addView(card, params)
+            true
+        }.getOrDefault(false)
+        if (added) {
+            matchReportView = card
+            matchReportParams = params
+            isMatchReportAttached = true
+        }
+    }
+
+    private fun hideMatchReportOverlay() {
+        if (!isMatchReportAttached) return
+        runCatching { matchReportView?.let { windowManager.removeView(it) } }
+        matchReportView = null
+        matchReportParams = null
+        isMatchReportAttached = false
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
@@ -1424,20 +1636,38 @@ class FfProHudOverlays(
                 }
             }
 
-            // Live Minimap Radar Threat Arc around outer crosshair
-            if (visionState.isActive && visionState.inMatch && visionState.radarAlert != FfRadarAlert.NONE) {
-                val radarR = (r * 1.26f).coerceAtLeast(13f * d).coerceAtMost(width * 0.46f)
+            // Subtle Pre-Aim Head-Height Horizon Guide when actively scanning in-match (zero clutter)
+            if (visionState.isActive && visionState.inMatch && !visionState.inBuyPhase && !visionState.enemyLocked) {
+                val horizonSpan = (r * 1.15f).coerceAtLeast(10f * d)
+                val innerGap = (r * 0.55f).coerceAtLeast(5f * d)
+                val headTickY = (cy - horizonSpan * 0.42f).coerceAtLeast(4f * d)
+                haloPaint.style = Paint.Style.STROKE
+                haloPaint.strokeWidth = 1.4f * d
+                haloPaint.color = Color.argb(115, 36, 227, 139)
+                canvas.drawLine(cx - horizonSpan, headTickY, cx - innerGap, headTickY, haloPaint)
+                canvas.drawLine(cx + innerGap, headTickY, cx + horizonSpan, headTickY, haloPaint)
+            }
+
+            // Live 360° Red Damage-Taken Arc OR Minimap Radar Threat Arc around outer crosshair
+            val threatDir = if (visionState.damageDirection != FfRadarAlert.NONE) {
+                visionState.damageDirection
+            } else {
+                visionState.radarAlert
+            }
+            val isDirectDamage = visionState.damageDirection != FfRadarAlert.NONE
+            if (visionState.isActive && visionState.inMatch && !visionState.inBuyPhase && threatDir != FfRadarAlert.NONE) {
+                val radarR = (r * 1.28f).coerceAtLeast(13f * d).coerceAtMost(width * 0.46f)
                 val arcRect = RectF(cx - radarR, cy - radarR, cx + radarR, cy + radarR)
-                val startAngle = when (visionState.radarAlert) {
+                val startAngle = when (threatDir) {
                     FfRadarAlert.FRONT -> -125f
                     FfRadarAlert.RIGHT -> -35f
                     FfRadarAlert.BACK -> 55f
                     FfRadarAlert.LEFT -> 145f
                     FfRadarAlert.NONE -> 0f
                 }
-                lockShadowPaint.strokeWidth = 3.6f * d
-                lockPaint.strokeWidth = 2.0f * d
-                lockPaint.color = Color.parseColor("#FBBF24")
+                lockShadowPaint.strokeWidth = if (isDirectDamage) 4.4f * d else 3.6f * d
+                lockPaint.strokeWidth = if (isDirectDamage) 2.5f * d else 2.0f * d
+                lockPaint.color = if (isDirectDamage) Color.parseColor("#FF2A42") else Color.parseColor("#FBBF24")
                 canvas.drawArc(arcRect, startAngle, 70f, false, lockShadowPaint)
                 canvas.drawArc(arcRect, startAngle, 70f, false, lockPaint)
             }
@@ -1700,10 +1930,23 @@ class FfProHudOverlays(
             }
 
             // When Live Vision is actively scanning in-match without an enemy lock,
-            // keep the screen completely clean (no static curved arrows or fake labels).
+            // keep the screen completely clean unless there is a genuine urgent alert
             if (isStandby) {
-                if (isRadarAlert || isMeleeEquipped) {
+                val hasLowHp = visionState.inMatch && visionState.lowHpAlert
+                val hasDmg = visionState.inMatch && visionState.damageDirection != FfRadarAlert.NONE
+                val hasRecoilCue = visionState.inMatch &&
+                    (visionState.recoilState == FfRecoilCoachState.RESET_NOW || visionState.recoilState == FfRecoilCoachState.SWAP_GLOO)
+                val hasHitCue = visionState.inMatch && visionState.hitFeedback != FfHitFeedback.NONE
+                val hasActionableCue = !visionState.inBuyPhase &&
+                    (hasLowHp || hasDmg || hasRecoilCue || hasHitCue || isRadarAlert || isMeleeEquipped)
+                if (hasActionableCue) {
                     val standbyMsg = when {
+                        hasLowHp -> "🛡 LOW HP • GLOO / MEDKIT"
+                        hasDmg -> "💥 HIT ${visionState.damageDirection.arrow} ${visionState.damageDirection.label}"
+                        visionState.recoilState == FfRecoilCoachState.RESET_NOW -> "↻ RESET RECOIL • $playStyleShortTag"
+                        visionState.recoilState == FfRecoilCoachState.SWAP_GLOO -> "⚡ GLOO / SWAP • $playStyleShortTag"
+                        visionState.hitFeedback == FfHitFeedback.HEADSHOT_CONFIRMED -> "🔥 HEAD LOCK!"
+                        visionState.hitFeedback == FfHitFeedback.BODY_CHEST_HIT -> "↑ BODY HIT • DRAG FASTER"
                         isRadarAlert -> "⚠ RADAR ${visionState.radarAlert.arrow} ${visionState.radarAlert.label} • $playStyleShortTag"
                         else -> "✊ FIST • SWAP GUN"
                     }
@@ -1718,12 +1961,26 @@ class FfProHudOverlays(
                         (cx + textW / 2f + padX).coerceAtMost(width - 2f * d),
                         badgeCenterY + 3f * d + padY
                     )
-                    qtePillBgPaint.color = Color.argb(220, 32, 22, 6)
-                    qtePillStrokePaint.color = Color.parseColor("#FBBF24")
+                    val isDanger = hasLowHp || hasDmg || visionState.hitFeedback == FfHitFeedback.BODY_CHEST_HIT
+                    val isSuccess = visionState.hitFeedback == FfHitFeedback.HEADSHOT_CONFIRMED
+                    qtePillBgPaint.color = when {
+                        isDanger -> Color.argb(230, 42, 10, 14)
+                        isSuccess -> Color.argb(230, 8, 30, 18)
+                        else -> Color.argb(220, 32, 22, 6)
+                    }
+                    qtePillStrokePaint.color = when {
+                        isDanger -> Color.parseColor("#FF4D5A")
+                        isSuccess -> Color.parseColor("#24E38B")
+                        else -> Color.parseColor("#FBBF24")
+                    }
                     qtePillStrokePaint.strokeWidth = 1.3f * d
                     canvas.drawRoundRect(pillRect, 99f * d, 99f * d, qtePillBgPaint)
                     canvas.drawRoundRect(pillRect, 99f * d, 99f * d, qtePillStrokePaint)
-                    labelPaint.color = Color.parseColor("#FCD34D")
+                    labelPaint.color = when {
+                        isDanger -> Color.parseColor("#FDA4AF")
+                        isSuccess -> Color.parseColor("#4ADE80")
+                        else -> Color.parseColor("#FCD34D")
+                    }
                     canvas.drawText(standbyMsg, cx, badgeCenterY, labelPaint)
                 }
                 return

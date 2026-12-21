@@ -858,3 +858,178 @@ object FfHardwareInspector {
         )
     }
 }
+
+/**
+ * End-of-match performance summary & recommended sensitivity adjustment generated
+ * from real observed Head vs Body hit flashes, fight count, and radar threats.
+ */
+data class FfMatchReport(
+    val timestampMs: Long,
+    val matchDurationSec: Int,
+    val headHits: Int,
+    val bodyHits: Int,
+    val fightsCount: Int,
+    val radarAlertsCount: Int,
+    val primaryWeaponLabel: String,
+    val currentGeneral: Int,
+    val currentRedDot: Int,
+    val currentScope2x: Int,
+    val currentScope4x: Int,
+    val recommendedDelta: Int,
+    val suggestedGeneral: Int,
+    val suggestedRedDot: Int,
+    val suggestedScope2x: Int,
+    val suggestedScope4x: Int,
+    val verdictTitle: String,
+    val verdictTip: String,
+    val applied: Boolean = false
+) {
+    val totalHits: Int get() = (headHits + bodyHits).coerceAtLeast(0)
+    val headshotRatePct: Int
+        get() = if (totalHits > 0) ((headHits * 100f) / totalHits).roundToInt().coerceIn(0, 100) else 0
+}
+
+object FfMatchReportAdvisor {
+
+    fun buildReport(
+        nowMs: Long,
+        matchDurationSec: Int,
+        headHits: Int,
+        bodyHits: Int,
+        fightsCount: Int,
+        radarAlertsCount: Int,
+        primaryWeaponLabel: String,
+        currentProfile: FfSensitivityProfile,
+        avgMatchFps: Int = 60
+    ): FfMatchReport {
+        val safeHead = headHits.coerceAtLeast(0)
+        val safeBody = bodyHits.coerceAtLeast(0)
+        val total = safeHead + safeBody
+        val hsRate = if (total > 0) ((safeHead * 100f) / total).roundToInt().coerceIn(0, 100) else 0
+
+        // Calculate clean fair-play adjustment delta based on observed Body vs Head hit balance
+        val rawDelta = when {
+            total < 2 -> 0
+            hsRate <= 25 && safeBody >= 3 -> +8
+            hsRate <= 42 && safeBody > safeHead -> +5
+            hsRate in 43..58 -> +2
+            hsRate >= 72 -> 0
+            else -> 0
+        }
+        val fpsLagNudge = if (avgMatchFps in 20..44 && rawDelta >= 0) +2 else 0
+        val recommendedDelta = (rawDelta + fpsLagNudge).coerceIn(-12, 12)
+
+        val suggestedGen = (currentProfile.general + recommendedDelta).coerceIn(90, 200)
+        val suggestedRd = (currentProfile.redDot + (recommendedDelta * 0.85f).roundToInt()).coerceIn(85, 200)
+        val suggested2x = (currentProfile.scope2x + (recommendedDelta * 0.6f).roundToInt()).coerceIn(70, 200)
+        val suggested4x = (currentProfile.scope4x + (recommendedDelta * 0.45f).roundToInt()).coerceIn(60, 200)
+
+        val (title, tip) = when {
+            total < 2 -> {
+                "Match Logged (${matchDurationSec}s)" to
+                    "Fights kam the — next match me Live Vision on rakh ke aur hits record hone dein, ya neeche + / - se tune karein."
+            }
+            recommendedDelta >= 6 -> {
+                "Chest-Lock Zyada ($hsRate% HS)" to
+                    "$safeBody body hits vs $safeHead head hits: General +$recommendedDelta badhane se drag chest se turant upar niklega."
+            }
+            recommendedDelta >= 2 -> {
+                "Almost Locked ($hsRate% HS)" to
+                    "Halka +$recommendedDelta boost dene se mid-range headshots aur fast lock honge."
+            }
+            else -> {
+                "Headshots Locked ($hsRate% HS)" to
+                    "$safeHead head vs $safeBody body hits — current sensitivity best match ho chuki hai!"
+            }
+        }
+
+        return FfMatchReport(
+            timestampMs = nowMs,
+            matchDurationSec = matchDurationSec.coerceAtLeast(1),
+            headHits = safeHead,
+            bodyHits = safeBody,
+            fightsCount = fightsCount.coerceAtLeast(0),
+            radarAlertsCount = radarAlertsCount.coerceAtLeast(0),
+            primaryWeaponLabel = primaryWeaponLabel.ifBlank { "GUN" },
+            currentGeneral = currentProfile.general,
+            currentRedDot = currentProfile.redDot,
+            currentScope2x = currentProfile.scope2x,
+            currentScope4x = currentProfile.scope4x,
+            recommendedDelta = recommendedDelta,
+            suggestedGeneral = suggestedGen,
+            suggestedRedDot = suggestedRd,
+            suggestedScope2x = suggested2x,
+            suggestedScope4x = suggested4x,
+            verdictTitle = title,
+            verdictTip = tip,
+            applied = false
+        )
+    }
+
+    fun applyDeltaToProfile(
+        profile: FfSensitivityProfile,
+        generalDelta: Int
+    ): FfSensitivityProfile {
+        val gen = (profile.general + generalDelta).coerceIn(90, 200)
+        val rd = (profile.redDot + (generalDelta * 0.85f).roundToInt()).coerceIn(85, 200)
+        val s2x = (profile.scope2x + (generalDelta * 0.6f).roundToInt()).coerceIn(70, 200)
+        val s4x = (profile.scope4x + (generalDelta * 0.45f).roundToInt()).coerceIn(60, 200)
+        return profile.copy(
+            general = gen,
+            redDot = rd,
+            scope2x = s2x,
+            scope4x = s4x
+        )
+    }
+
+    fun serializeReport(r: FfMatchReport): String = JSONObject().apply {
+        put("ts", r.timestampMs)
+        put("dur", r.matchDurationSec)
+        put("head", r.headHits)
+        put("body", r.bodyHits)
+        put("fights", r.fightsCount)
+        put("radar", r.radarAlertsCount)
+        put("weapon", r.primaryWeaponLabel)
+        put("cGen", r.currentGeneral)
+        put("cRd", r.currentRedDot)
+        put("c2x", r.currentScope2x)
+        put("c4x", r.currentScope4x)
+        put("delta", r.recommendedDelta)
+        put("sGen", r.suggestedGeneral)
+        put("sRd", r.suggestedRedDot)
+        put("s2x", r.suggestedScope2x)
+        put("s4x", r.suggestedScope4x)
+        put("title", r.verdictTitle)
+        put("tip", r.verdictTip)
+        put("applied", r.applied)
+    }.toString()
+
+    fun deserializeReport(raw: String?): FfMatchReport? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val j = JSONObject(raw)
+            FfMatchReport(
+                timestampMs = j.getLong("ts"),
+                matchDurationSec = j.optInt("dur", 0),
+                headHits = j.optInt("head", 0),
+                bodyHits = j.optInt("body", 0),
+                fightsCount = j.optInt("fights", 0),
+                radarAlertsCount = j.optInt("radar", 0),
+                primaryWeaponLabel = j.optString("weapon", "GUN"),
+                currentGeneral = j.optInt("cGen", 176),
+                currentRedDot = j.optInt("cRd", 164),
+                currentScope2x = j.optInt("c2x", 138),
+                currentScope4x = j.optInt("c4x", 114),
+                recommendedDelta = j.optInt("delta", 0),
+                suggestedGeneral = j.optInt("sGen", 176),
+                suggestedRedDot = j.optInt("sRd", 164),
+                suggestedScope2x = j.optInt("s2x", 138),
+                suggestedScope4x = j.optInt("s4x", 114),
+                verdictTitle = j.optString("title", "Match Logged"),
+                verdictTip = j.optString("tip", ""),
+                applied = j.optBoolean("applied", false)
+            )
+        }.getOrNull()
+    }
+}
+

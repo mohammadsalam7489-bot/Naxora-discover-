@@ -154,6 +154,23 @@ fun FfSensitivityAnalyzerCard(
     val savedStoredProfile = remember(prefs.savedSensitivityJson) {
         FfSensitivityCalculator.deserializeProfile(prefs.savedSensitivityJson)
     }
+    val liveMatchReport by FfLiveVisionBus.lastMatchReport.collectAsStateWithLifecycle()
+    val storedMatchReport = remember(prefs.lastMatchReportJson) {
+        FfMatchReportAdvisor.deserializeReport(prefs.lastMatchReportJson)
+    }
+    val displayMatchReport = remember(liveMatchReport, storedMatchReport) {
+        when {
+            liveMatchReport != null && storedMatchReport != null ->
+                if (storedMatchReport.timestampMs >= liveMatchReport!!.timestampMs && storedMatchReport.applied) {
+                    storedMatchReport
+                } else if (liveMatchReport!!.timestampMs >= storedMatchReport.timestampMs) {
+                    liveMatchReport
+                } else {
+                    storedMatchReport
+                }
+            else -> liveMatchReport ?: storedMatchReport
+        }
+    }
 
     val computedProfile = remember(
         hardwareMetrics,
@@ -1175,6 +1192,190 @@ fun FfSensitivityAnalyzerCard(
                     }
                 }
 
+                // Post-Match Score & Sensitivity Adjuster (Live Vision end-of-match report + +/- fine tuning)
+                displayMatchReport?.let { report ->
+                    val hsColor = when {
+                        report.headshotRatePct >= 55 -> VerifiedGreen
+                        report.headshotRatePct >= 35 -> ChampagneGold
+                        else -> ErrorCoral
+                    }
+                    fun applyReportDelta(delta: Int) {
+                        scope.launch {
+                            val nextProfile = FfMusicPreferencesStore.applySensitivityDeltaFromReport(
+                                context = context,
+                                generalDelta = delta,
+                                markReportApplied = true
+                            )
+                            val updatedReport = report.copy(
+                                currentGeneral = nextProfile.general,
+                                currentRedDot = nextProfile.redDot,
+                                currentScope2x = nextProfile.scope2x,
+                                currentScope4x = nextProfile.scope4x,
+                                applied = true
+                            )
+                            FfLiveVisionBus.emitMatchReport(updatedReport)
+                            val sign = if (delta >= 0) "+$delta" else "$delta"
+                            onFeedback("Post-Match Sensitivity $sign applied -> General ${nextProfile.general} • Red Dot ${nextProfile.redDot}")
+                        }
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(hsColor.copy(alpha = 0.08f))
+                            .border(1.dp, hsColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(12.dp)
+                            .testTag("ff_post_match_scorecard")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Last Match Score & Sensitivity",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Black),
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = report.verdictTitle,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = hsColor
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = hsColor.copy(alpha = 0.18f),
+                                border = BorderStroke(0.8.dp, hsColor.copy(alpha = 0.7f))
+                            ) {
+                                Text(
+                                    text = "${report.headshotRatePct}% HS",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.5.sp
+                                    ),
+                                    color = hsColor,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            HardwareStatPill("Head Hits", "${report.headHits}", VerifiedGreen)
+                            HardwareStatPill("Body Hits", "${report.bodyHits}", ErrorCoral)
+                            HardwareStatPill("Fights", "${report.fightsCount}", ElectricCyan)
+                            HardwareStatPill("Gun", report.primaryWeaponLabel, ChampagneGold)
+                            HardwareStatPill("Time", "${report.matchDurationSec}s", SoftViolet)
+                        }
+
+                        Text(
+                            text = report.verdictTip,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = TextSecondary
+                        )
+
+                        Text(
+                            text = if (report.recommendedDelta != 0 && !report.applied) {
+                                "Current Gen ${report.currentGeneral} / RD ${report.currentRedDot}  →  Suggested Gen ${report.suggestedGeneral} / RD ${report.suggestedRedDot} / 2x ${report.suggestedScope2x}"
+                            } else {
+                                "Active Gen ${report.currentGeneral} • Red Dot ${report.currentRedDot} • 2x ${report.currentScope2x} • 4x ${report.currentScope4x}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ElectricCyan
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { applyReportDelta(-5) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ff_report_delta_minus5")
+                            ) {
+                                Text("-5", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { applyReportDelta(-2) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ff_report_delta_minus2")
+                            ) {
+                                Text("-2", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary, maxLines = 1)
+                            }
+                            if (report.recommendedDelta != 0 && !report.applied) {
+                                val recLabel = if (report.recommendedDelta > 0) "+${report.recommendedDelta}" else "${report.recommendedDelta}"
+                                Button(
+                                    onClick = { applyReportDelta(report.recommendedDelta) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = hsColor,
+                                        contentColor = TextOnAccent
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("ff_report_apply_recommended")
+                                ) {
+                                    Text("Apply $recLabel", fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { applyReportDelta(2) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ff_report_delta_plus2")
+                            ) {
+                                Text("+2", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = VerifiedGreen, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { applyReportDelta(5) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ff_report_delta_plus5")
+                            ) {
+                                Text("+5", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = ElectricCyan, maxLines = 1)
+                            }
+                        }
+                    }
+                } ?: run {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MidnightSurface,
+                        border = BorderStroke(0.75.dp, MidnightBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ff_post_match_empty_hint")
+                    ) {
+                        Text(
+                            text = "Post-Match Sensitivity Tuner: Play 1 Free Fire match with Live Vision ON — your Head/Body score & instant +/- sensitivity controls will appear right here when the match ends.",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 // Sensitivity Results Grid (0-200 Scale)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -1633,8 +1834,43 @@ fun FfProHudControlsCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (prefs.dragArcUnlocked) "Lock Click-Through" else "Move onto Fire Button",
-                            fontSize = 11.5.sp,
+                            text = if (prefs.dragArcUnlocked) "Lock Click-Through" else "Move onto Fire Btn",
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (visionState.isActive) {
+                                FfLiveVisionService.requestAutoLocateFireButton(context)
+                                onFeedback("Scanning bottom-right Fire button to auto-snap your Drag-Arc ring!")
+                            } else {
+                                scope.launch {
+                                    FfMusicPreferencesStore.setDragArcGuideEnabled(context, true)
+                                    ensureOverlayRunningIfAllowed()
+                                    FfVisionConsentActivity.launch(context)
+                                    onFeedback("Allow Screen Vision first, then tap 🎯 Auto-Snap inside Free Fire!")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ff_auto_snap_fire_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CenterFocusStrong,
+                            contentDescription = "Auto-Snap Fire Button",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Auto-Snap",
+                            fontSize = 11.sp,
+                            color = ElectricCyan,
                             maxLines = 1
                         )
                     }
@@ -1646,7 +1882,7 @@ fun FfProHudControlsCard(
                 icon = Icons.Rounded.Visibility,
                 accent = ChampagneGold,
                 title = if (visionState.isActive) "Live Enemy Vision (ACTIVE)" else "Live Enemy Aim Vision (Real-Time QTE)",
-                subtitle = "Screen vision (with your permission) detects red aim-lock, estimates ~m range & scans top-left minimap radar.",
+                subtitle = "Detects red aim-lock, ~m range, Body/Head hit flash, gun class (1-TAP/SMG/AR), 360° damage & minimap radar.",
                 checked = visionState.isActive,
                 testTag = "ff_hud_live_vision_switch",
                 onCheckedChange = { enable ->
@@ -1671,6 +1907,8 @@ fun FfProHudControlsCard(
                     border = BorderStroke(
                         0.8.dp,
                         when {
+                            visionState.lowHpAlert -> ErrorCoral.copy(alpha = 0.85f)
+                            visionState.inBuyPhase -> ChampagneGold.copy(alpha = 0.7f)
                             visionState.enemyLocked -> VerifiedGreen.copy(alpha = 0.7f)
                             visionState.radarAlert != FfRadarAlert.NONE -> ChampagneGold.copy(alpha = 0.7f)
                             visionState.inMatch -> ElectricCyan.copy(alpha = 0.6f)
@@ -1684,16 +1922,20 @@ fun FfProHudControlsCard(
                     val mTxt = visionState.estimatedMeters?.let { "~${it}m (${visionState.detectedRange.shortLabel})" } ?: "--m"
                     val radarTxt = "${visionState.radarAlert.arrow} ${visionState.radarAlert.label}"
                     val duckTxt = if (prefs.footstepFocusActive && visionState.combatActive) " • 👣 DUCKED" else ""
-                    val bannerText = if (visionState.inMatch) {
-                        "IN MATCH (${visionState.activeWeaponSlot.shortLabel}) • ${visionState.qtePrompt} • Range: $mTxt • Radar: $radarTxt$duckTxt"
-                    } else {
-                        "IN LOBBY — Combat HUD auto-hidden until you enter a Match / Training"
+                    val hpTxt = if (visionState.lowHpAlert) " • 🛡 LOW HP" else ""
+                    val weaponTxt = "${visionState.weaponClass.badgeIcon} ${visionState.weaponClass.shortLabel}"
+                    val bannerText = when {
+                        !visionState.inMatch -> "IN LOBBY — Combat HUD auto-hidden until you enter a Match / Training"
+                        visionState.inBuyPhase -> "🛒 CS BUY PHASE ($weaponTxt) • HUD Quiet till Round Starts"
+                        else -> "IN MATCH ($weaponTxt) • ${visionState.qtePrompt} • Range: $mTxt • H:${visionState.matchHeadHits}/B:${visionState.matchBodyHits} • Radar: $radarTxt$hpTxt$duckTxt"
                     }
                     Text(
                         text = bannerText,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = when {
+                            visionState.lowHpAlert -> ErrorCoral
                             visionState.enemyLocked -> VerifiedGreen
+                            visionState.inBuyPhase -> ChampagneGold
                             visionState.inMatch -> ElectricCyan
                             else -> TextSecondary
                         },
@@ -1717,7 +1959,22 @@ fun FfProHudControlsCard(
                 }
             )
 
-            // 3d. Auto-Start Live Vision on Free Fire launch
+            // 3d. Combat Clean Mode (Auto-Fade Pills in Gunfights + CS Buy Quiet)
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.Tune,
+                accent = ElectricCyan,
+                title = "Combat Clean Mode (Auto-Fade HUD)",
+                subtitle = "Dims top telemetry, bubble & cooldown to 25% opacity during gunfights and hides overlays in CS Buy Phase.",
+                checked = prefs.combatCleanMode,
+                testTag = "ff_hud_combat_clean_switch",
+                onCheckedChange = { enable ->
+                    scope.launch {
+                        FfMusicPreferencesStore.setCombatCleanMode(context, enable)
+                    }
+                }
+            )
+
+            // 3e. Auto-Start Live Vision on Free Fire launch
             HudFeatureSwitchRow(
                 icon = Icons.Rounded.AutoAwesome,
                 accent = ChampagneGold,

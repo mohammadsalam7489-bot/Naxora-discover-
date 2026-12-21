@@ -65,6 +65,10 @@ class FfFloatingController(
         fun onResetMatchTuning()
         fun onToggleCooldownHud()
         fun onDragArcPositionSaved(xFraction: Float, yFraction: Float)
+        fun onAutoLocateFireButton()
+        fun onToggleCombatCleanMode()
+        fun onApplyMatchReportDelta(deltaStep: Int)
+        fun onDismissMatchReport()
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -115,6 +119,8 @@ class FfFloatingController(
     private var chestFixBtn: TextView? = null
     private var overFixBtn: TextView? = null
     private var tuneStatusBtn: TextView? = null
+    private var snapFireBtn: TextView? = null
+    private var cleanModeBtn: TextView? = null
     private var timerToggleBtn: TextView? = null
     private var clutchToggleBtn: TextView? = null
 
@@ -129,6 +135,12 @@ class FfFloatingController(
             },
             onLockDragArc = {
                 callbacks.onToggleDragArcLock()
+            },
+            onApplyMatchReportDelta = { delta ->
+                callbacks.onApplyMatchReportDelta(delta)
+            },
+            onDismissMatchReport = {
+                callbacks.onDismissMatchReport()
             }
         )
     }
@@ -615,6 +627,12 @@ class FfFloatingController(
         val visionBtn = makeHudChipButton("👁 Live", "Toggle Live Enemy Aim Vision") {
             callbacks.onToggleLiveVision()
         }
+        val snapBtn = makeHudChipButton("🎯Snap", "Auto-Find Fire Button on Screen") {
+            callbacks.onAutoLocateFireButton()
+        }
+        val cleanBtn = makeHudChipButton("✨Clean", "Fade extra HUD pills during fights") {
+            callbacks.onToggleCombatCleanMode()
+        }
         val cFixBtn = makeHudChipButton("Chest+", "Boost Sensitivity and Drag Arc if shots hit chest") {
             callbacks.onAdjustMatchTuning(+1)
         }
@@ -625,11 +643,15 @@ class FfFloatingController(
             callbacks.onResetMatchTuning()
         }
         liveVisionBtn = visionBtn
+        snapFireBtn = snapBtn
+        cleanModeBtn = cleanBtn
         chestFixBtn = cFixBtn
         overFixBtn = oFixBtn
         tuneStatusBtn = tStatBtn
         matchTunerRow = tunerRow
         tunerRow.addView(visionBtn)
+        tunerRow.addView(snapBtn)
+        tunerRow.addView(cleanBtn)
         tunerRow.addView(cFixBtn)
         tunerRow.addView(oFixBtn)
         tunerRow.addView(tStatBtn)
@@ -968,12 +990,15 @@ class FfFloatingController(
         val accent = prefs.iconAccent.colorHex.toInt()
         val sizePx = dp(prefs.iconSize.sizeDp)
 
+        val visionNow = FfLiveVisionBus.state.value
+        val inFightCleanFade = prefs.combatCleanMode && visionNow.isActive && visionNow.inMatch && visionNow.combatActive && !isExpanded
+
         bubbleView?.apply {
             layoutParams = (layoutParams as? FrameLayout.LayoutParams)?.apply {
                 width = sizePx
                 height = sizePx
             }
-            alpha = prefs.iconOpacity
+            alpha = if (inFightCleanFade) 0.25f else prefs.iconOpacity
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#E6070B14"))
@@ -991,9 +1016,11 @@ class FfFloatingController(
                 setStroke(dp(1), accent)
             }
         }
-        val visionNow = FfLiveVisionBus.state.value
         statusChip?.apply {
             text = when {
+                visionNow.isActive && visionNow.inBuyPhase -> "🛒 BUY"
+                visionNow.isActive && visionNow.inMatch && visionNow.weaponClass != FfWeaponClass.UNKNOWN ->
+                    "${visionNow.weaponClass.badgeIcon}${visionNow.weaponClass.shortLabel}"
                 visionNow.isActive && visionNow.inMatch && visionNow.activeWeaponSlot != FfWeaponSlot.UNKNOWN ->
                     "MATCH • ${visionNow.activeWeaponSlot.shortLabel}"
                 visionNow.isActive && visionNow.inMatch -> "FF MATCH"
@@ -1006,6 +1033,7 @@ class FfFloatingController(
                 cornerRadius = dp(99).toFloat()
                 setColor(
                     when {
+                        visionNow.isActive && visionNow.inBuyPhase -> Color.parseColor("#38BDF8")
                         visionNow.isActive && visionNow.inMatch -> Color.parseColor("#24E38B")
                         visionNow.isActive -> Color.parseColor("#38BDF8")
                         else -> accent
@@ -1088,6 +1116,8 @@ class FfFloatingController(
                 if (visionNow.inMatch) Color.parseColor("#24E38B") else Color.parseColor("#38BDF8")
             )
         }
+        styleHudChip(snapFireBtn, isVisionOn, Color.parseColor("#2CE6FF"))
+        styleHudChip(cleanModeBtn, prefs.combatCleanMode, Color.parseColor("#A77BFF"))
         styleHudChip(chestFixBtn, prefs.matchTuningLevel > 0, Color.parseColor("#24E38B"))
         styleHudChip(overFixBtn, prefs.matchTuningLevel < 0, Color.parseColor("#2CE6FF"))
         tuneStatusBtn?.apply {

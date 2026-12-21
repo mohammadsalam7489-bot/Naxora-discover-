@@ -60,7 +60,9 @@ object FfMusicPreferencesStore {
     private val KEY_PRO_DEFAULTS_V2 = booleanPreferencesKey("ff_pro_defaults_v2")
     private val KEY_COOLDOWN_HUD_ENABLED = booleanPreferencesKey("ff_cooldown_hud_enabled")
     private val KEY_COOLDOWN_PRESET_SEC = intPreferencesKey("ff_cooldown_preset_sec")
+    private val KEY_COMBAT_CLEAN_MODE = booleanPreferencesKey("ff_combat_clean_mode")
     private val KEY_SENSITIVITY_JSON = stringPreferencesKey("ff_sensitivity_json")
+    private val KEY_LAST_MATCH_REPORT_JSON = stringPreferencesKey("ff_last_match_report_json")
 
     fun observe(context: Context): Flow<FfPreferencesState> =
         context.applicationContext.ffMusicDataStore.data.map { prefs ->
@@ -301,6 +303,75 @@ object FfMusicPreferencesStore {
         }
     }
 
+    suspend fun setCombatCleanMode(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_COMBAT_CLEAN_MODE] = enabled
+        }
+    }
+
+    suspend fun saveLastMatchReport(context: Context, report: FfMatchReport) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_LAST_MATCH_REPORT_JSON] = FfMatchReportAdvisor.serializeReport(report)
+        }
+    }
+
+    suspend fun applySensitivityDeltaFromReport(
+        context: Context,
+        generalDelta: Int,
+        markReportApplied: Boolean = true
+    ): FfSensitivityProfile {
+        val metrics = FfHardwareInspector.readHardwareMetrics(context)
+        var updatedProfile: FfSensitivityProfile? = null
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            val currentState = prefs.toFfPreferencesState()
+            val baseProfile = FfSensitivityCalculator.deserializeProfile(currentState.savedSensitivityJson)
+                ?: FfSensitivityCalculator.calculateProfile(
+                    metrics = metrics,
+                    swipes = emptyList(),
+                    playStyle = currentState.selectedPlayStyle,
+                    clawMode = currentState.selectedClawMode,
+                    activeRange = currentState.activeRange,
+                    matchTuningLevel = currentState.matchTuningLevel,
+                    customFireButtonPct = currentState.customFireButtonPct
+                )
+            val nextProfile = FfMatchReportAdvisor.applyDeltaToProfile(baseProfile, generalDelta)
+            prefs[KEY_SENSITIVITY_JSON] = FfSensitivityCalculator.serializeProfile(nextProfile)
+            if (markReportApplied) {
+                FfMatchReportAdvisor.deserializeReport(prefs[KEY_LAST_MATCH_REPORT_JSON])?.let { rep ->
+                    val updatedRep = rep.copy(
+                        currentGeneral = nextProfile.general,
+                        currentRedDot = nextProfile.redDot,
+                        currentScope2x = nextProfile.scope2x,
+                        currentScope4x = nextProfile.scope4x,
+                        applied = true
+                    )
+                    prefs[KEY_LAST_MATCH_REPORT_JSON] = FfMatchReportAdvisor.serializeReport(updatedRep)
+                }
+            }
+            updatedProfile = nextProfile
+        }
+        return updatedProfile ?: FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = FfPlayStyle.ALL_ROUNDER,
+            clawMode = FfClawMode.TWO_THUMB
+        )
+    }
+
+    suspend fun saveAutoLocatedFireButton(
+        context: Context,
+        xFraction: Float,
+        yFraction: Float,
+        pctSize: Int
+    ) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_DRAG_ARC_X] = xFraction.coerceIn(0.05f, 0.95f)
+            prefs[KEY_DRAG_ARC_Y] = yFraction.coerceIn(0.20f, 0.92f)
+            prefs[KEY_CUSTOM_FIRE_BTN_PCT] = pctSize.coerceIn(36, 72)
+            prefs[KEY_DRAG_ARC_UNLOCKED] = false
+        }
+    }
+
     suspend fun setShuffle(context: Context, enabled: Boolean) {
         context.applicationContext.ffMusicDataStore.edit { prefs ->
             prefs[KEY_SHUFFLE] = enabled
@@ -380,7 +451,7 @@ object FfMusicPreferencesStore {
         trackOverrides = FfAudioMatcher.deserializeOverrides(this[KEY_TRACK_OVERRIDES]),
         crosshairEnabled = this[KEY_CROSSHAIR_ENABLED] ?: true,
         crosshairStyle = FfCrosshairStyle.fromId(this[KEY_CROSSHAIR_STYLE]),
-        crosshairAccent = FfIconAccent.fromId(this[KEY_CROSSHAIR_ACCENT] ?: FfIconAccent.CRIMSON_RED.id),
+        crosshairAccent = FfIconAccent.fromId(this[KEY_CROSSHAIR_ACCENT] ?: FfIconAccent.NEON_CYAN.id),
         crosshairSizeDp = (this[KEY_CROSSHAIR_SIZE_DP] ?: 18).coerceIn(12, 32),
         telemetryHudEnabled = this[KEY_TELEMETRY_HUD_ENABLED] ?: true,
         dragArcGuideEnabled = this[KEY_DRAG_ARC_ENABLED] ?: true,
@@ -399,6 +470,8 @@ object FfMusicPreferencesStore {
         customFireButtonPct = (this[KEY_CUSTOM_FIRE_BTN_PCT] ?: 0).let { if (it <= 0) 0 else it.coerceIn(36, 72) },
         cooldownHudEnabled = this[KEY_COOLDOWN_HUD_ENABLED] ?: true,
         cooldownPresetSec = (this[KEY_COOLDOWN_PRESET_SEC] ?: 45).coerceIn(10, 120),
-        savedSensitivityJson = this[KEY_SENSITIVITY_JSON].orEmpty()
+        combatCleanMode = this[KEY_COMBAT_CLEAN_MODE] ?: true,
+        savedSensitivityJson = this[KEY_SENSITIVITY_JSON].orEmpty(),
+        lastMatchReportJson = this[KEY_LAST_MATCH_REPORT_JSON].orEmpty()
     )
 }

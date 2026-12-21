@@ -1098,6 +1098,7 @@ class FfMusicUnitTest {
         val defaults = com.example.ffmusic.FfPreferencesState()
         assertTrue(defaults.autoStartOnFfLaunch)
         assertTrue(defaults.crosshairEnabled)
+        assertEquals(com.example.ffmusic.FfIconAccent.NEON_CYAN, defaults.crosshairAccent)
         assertTrue(defaults.telemetryHudEnabled)
         assertTrue(defaults.dragArcGuideEnabled)
         assertTrue(defaults.footstepFocusActive)
@@ -1105,6 +1106,347 @@ class FfMusicUnitTest {
         assertTrue(defaults.matchOnlyHud)
         assertTrue(defaults.autoVisionOnFfLaunch)
         assertFalse(defaults.dragArcUnlocked)
+    }
+
+    @Test
+    fun liveVisionAnalyzer_rejectsOrangeBackpackWingsGoldBannersAndYellowRadarMarkers() {
+        val w = 64
+        val h = 48
+        val arenaBg = 0xFF3A444E.toInt()
+        val fieryOrangeWing = 0xFFFF7A18.toInt()
+        val goldBooyah = 0xFFFFC125.toInt()
+
+        // 1. Fiery orange backpack wings in bottom-left + gold top banner -> MUST NOT lock or invent 7m
+        val wingAndBannerFrame = IntArray(w * h) { arenaBg }
+        for (y in (h / 2 + 3) until h) {
+            for (x in 0 until (w / 2 - 2)) {
+                wingAndBannerFrame[y * w + x] = fieryOrangeWing
+            }
+        }
+        for (y in 0..8) {
+            for (x in 8..56) {
+                wingAndBannerFrame[y * w + x] = goldBooyah
+            }
+        }
+        val wingScan = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = wingAndBannerFrame,
+            width = w,
+            height = h,
+            previousLuma = null,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+        assertFalse("Orange wings & gold banners must never trigger enemy lock", wingScan.enemyLocked)
+        assertNull("No enemy lock must never emit fake meter distance", wingScan.estimatedMeters)
+
+        // 2. Minimap yellow/orange teammate markers & square corners -> MUST stay Radar NONE
+        val mw = 48
+        val mh = 48
+        val mapBg = 0xFF3A443E.toInt()
+        val yellowMarker = 0xFFFFC820.toInt()
+        val cyanSelf = 0xFF28D8FF.toInt()
+        val redEdgeOutsideCircle = 0xFFE61818.toInt()
+        val radarTestMap = IntArray(mw * mh) { mapBg }
+        // Center cyan/yellow self arrow -> sets hasMinimapStructure
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                radarTestMap[(mh / 2 + dy) * mw + (mw / 2 + dx)] = cyanSelf
+            }
+        }
+        // Yellow teammate ping on left inside minimap -> must NOT trigger crimson radar alert
+        for (y in 20..26) {
+            for (x in 8..13) {
+                radarTestMap[y * mw + x] = yellowMarker
+            }
+        }
+        // Red corner pixel outside circular minimap boundary -> must be ignored
+        for (y in 0..3) {
+            for (x in 0..3) {
+                radarTestMap[y * mw + x] = redEdgeOutsideCircle
+            }
+        }
+        val safeRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = radarTestMap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertTrue(safeRadar.hasMinimapStructure)
+        assertEquals(com.example.ffmusic.FfRadarAlert.NONE, safeRadar.alert)
+    }
+
+    @Test
+    fun topActiveWeaponDetector_distinguishesGunCqcAndMeleeFist() {
+        val w = 72
+        val h = 36
+        val bg = 0xFF1B2028.toInt()
+        val white = 0xFFF2F4F8.toInt()
+
+        // 1. Equipped Primary Rifle (ammo digits upper-left + wide horizontal barrel silhouette)
+        val gunFrame = IntArray(w * h) { bg }
+        for (y in 5..18) {
+            for (x in 4..20) gunFrame[y * w + x] = white // bright "42/210" ammo block
+        }
+        for (y in 10..22) {
+            for (x in 34..68) gunFrame[y * w + x] = white // wide rifle silhouette (> 56% gun span)
+        }
+        val gunRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeTopActiveWeapon(gunFrame, w, h)
+        assertTrue(gunRes.hasWeaponHud)
+        assertEquals(com.example.ffmusic.FfWeaponSlot.SLOT_1_PRIMARY, gunRes.activeSlot)
+
+        // 2. Equipped Secondary / CQC pistol (ammo digits upper-left + compact gun silhouette)
+        val cqcFrame = IntArray(w * h) { bg }
+        for (y in 5..18) {
+            for (x in 4..20) cqcFrame[y * w + x] = white
+        }
+        for (y in 10..22) {
+            for (x in 42..54) cqcFrame[y * w + x] = white // compact silhouette (< 56% gun span)
+        }
+        val cqcRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeTopActiveWeapon(cqcFrame, w, h)
+        assertTrue(cqcRes.hasWeaponHud)
+        assertEquals(com.example.ffmusic.FfWeaponSlot.SLOT_2_SECONDARY, cqcRes.activeSlot)
+
+        // 3. Equipped Scythe / Melee / Fist (no upper bullet numbers, only melee/∞ art on right)
+        val fistFrame = IntArray(w * h) { bg }
+        for (y in 25..31) {
+            for (x in 6..14) fistFrame[y * w + x] = white // bottom ∞ icon (below upper ammo zone)
+        }
+        for (y in 6..26) {
+            for (x in 44..62) fistFrame[y * w + x] = white // scythe/fist icon
+        }
+        val fistRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeTopActiveWeapon(fistFrame, w, h)
+        assertTrue(fistRes.hasWeaponHud)
+        assertEquals(com.example.ffmusic.FfWeaponSlot.SLOT_3_MELEE, fistRes.activeSlot)
+        assertEquals(com.example.ffmusic.FfWeaponClass.MELEE_FIST, fistRes.weaponClass)
+    }
+
+    @Test
+    fun matchReportAdvisor_computesRecommendedDeltaAppliesAndRoundTrips() {
+        val metrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 440f,
+            ydpi = 440f,
+            widthPx = 1080,
+            heightPx = 2400,
+            diagonalInches = 6.6f,
+            smallestWidthDp = 392,
+            totalRamGb = 8f,
+            availRamGb = 4f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        val profile = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB
+        )
+
+        // Heavy body hits (1 head vs 6 body -> ~14% HS) must recommend boosting General by +8
+        val bodyHeavyReport = com.example.ffmusic.FfMatchReportAdvisor.buildReport(
+            nowMs = 1_700_000_000_000L,
+            matchDurationSec = 185,
+            headHits = 1,
+            bodyHits = 6,
+            fightsCount = 4,
+            radarAlertsCount = 5,
+            primaryWeaponLabel = "SMG",
+            currentProfile = profile,
+            avgMatchFps = 60
+        )
+        assertEquals(14, bodyHeavyReport.headshotRatePct)
+        assertEquals(8, bodyHeavyReport.recommendedDelta)
+        assertEquals((profile.general + 8).coerceIn(90, 200), bodyHeavyReport.suggestedGeneral)
+
+        // Crisp headshots (7 head vs 2 body -> ~78% HS) keeps delta 0
+        val headLockReport = com.example.ffmusic.FfMatchReportAdvisor.buildReport(
+            nowMs = 1_700_000_010_000L,
+            matchDurationSec = 210,
+            headHits = 7,
+            bodyHits = 2,
+            fightsCount = 5,
+            radarAlertsCount = 3,
+            primaryWeaponLabel = "1-TAP",
+            currentProfile = profile,
+            avgMatchFps = 90
+        )
+        assertEquals(78, headLockReport.headshotRatePct)
+        assertEquals(0, headLockReport.recommendedDelta)
+
+        // Applying delta scales General, RedDot, 2x, 4x cleanly & JSON round-trips losslessly
+        val adjusted = com.example.ffmusic.FfMatchReportAdvisor.applyDeltaToProfile(profile, +6)
+        assertEquals((profile.general + 6).coerceIn(90, 200), adjusted.general)
+        assertTrue(adjusted.redDot >= profile.redDot)
+
+        val json = com.example.ffmusic.FfMatchReportAdvisor.serializeReport(bodyHeavyReport)
+        val restored = com.example.ffmusic.FfMatchReportAdvisor.deserializeReport(json)
+        assertNotNull(restored)
+        assertEquals(bodyHeavyReport.headHits, restored?.headHits)
+        assertEquals(bodyHeavyReport.bodyHits, restored?.bodyHits)
+        assertEquals(bodyHeavyReport.recommendedDelta, restored?.recommendedDelta)
+        assertEquals(bodyHeavyReport.suggestedGeneral, restored?.suggestedGeneral)
+    }
+
+    @Test
+    fun advancedCombatDetectors_detectLowHpBuyPhaseAmmoFluxDamageArcHitsAndFireBtn() {
+        // 1. HP bar fraction: full width vs partial low-HP bar
+        val hpW = 100
+        val hpH = 20
+        val darkArena = 0xFF283038.toInt()
+        val whiteBar = 0xFFF4F6F8.toInt()
+
+        val fullHpCrop = IntArray(hpW * hpH) { darkArena }
+        for (y in 9..11) {
+            for (x in 15..70) fullHpCrop[y * hpW + x] = whiteBar // 56% width -> full (~1.0)
+        }
+        val fullHp = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBarStatus(fullHpCrop, hpW, hpH)
+        assertTrue(fullHp.hasHpBar)
+        assertTrue("Full bar should be >= 0.85, got ${fullHp.hpFraction}", fullHp.hpFraction >= 0.85f)
+
+        val lowHpCrop = IntArray(hpW * hpH) { darkArena }
+        for (y in 9..11) {
+            for (x in 15..36) lowHpCrop[y * hpW + x] = whiteBar // 22% width -> < 0.45 low HP
+        }
+        val lowHp = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBarStatus(lowHpCrop, hpW, hpH)
+        assertTrue(lowHp.hasHpBar)
+        assertTrue("Partial bar must be < 0.45, got ${lowHp.hpFraction}", lowHp.hpFraction < 0.45f)
+
+        // 2. CS BUY phase cart icon detector (crisp white strokes pass, solid white wall fails)
+        val bW = 30
+        val bH = 30
+        val buyCrop = IntArray(bW * bH) { darkArena }
+        for (y in 5..24) {
+            for (x in 5..24 step 3) {
+                buyCrop[y * bW + x] = whiteBar // alternating crisp white vertical strokes (~23% fill, high edge transitions)
+            }
+        }
+        assertTrue(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBuyPhaseHud(buyCrop, bW, bH))
+        val flatWhiteWall = IntArray(bW * bH) { whiteBar }
+        assertFalse("Flat white wall must NOT trigger BUY button", com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBuyPhaseHud(flatWhiteWall, bW, bH))
+
+        // 3. Top active weapon ammo-flux detector (Shotgun 1-TAP + ammo digit diff triggers ammoChanged)
+        val awW = 72
+        val awH = 36
+        val shotgunFrame1 = IntArray(awW * awH) { darkArena }
+        for (y in 5..11) {
+            for (x in 4..11) shotgunFrame1[y * awW + x] = whiteBar // low ammo density (< 11% -> Shotgun 1-TAP)
+        }
+        for (y in 10..20) {
+            for (x in 34..68) shotgunFrame1[y * awW + x] = whiteBar // long shotgun barrel
+        }
+        val shotgunRes1 = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeTopActiveWeapon(shotgunFrame1, awW, awH)
+        assertEquals(com.example.ffmusic.FfWeaponClass.SHOTGUN_ONETAP, shotgunRes1.weaponClass)
+        assertFalse(shotgunRes1.ammoChanged)
+
+        val shotgunFrame2 = shotgunFrame1.copyOf()
+        for (y in 6..13) {
+            for (x in 12..19) shotgunFrame2[y * awW + x] = whiteBar // ammo digit changed from 2 to 1
+        }
+        val shotgunRes2 = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeTopActiveWeapon(
+            argbPixels = shotgunFrame2,
+            width = awW,
+            height = awH,
+            previousAmmoMask = shotgunRes1.nextAmmoMask
+        )
+        assertTrue("Ammo pixel change must trigger ammoChanged", shotgunRes2.ammoChanged)
+
+        // 4. Hit-confirm (Red Headshot vs Contrast White Body Hit, rejecting static white wall) + 360° Damage Arc
+        val cw = 64
+        val ch = 48
+        val neutralBg = 0xFF424C56.toInt()
+        val redEnemy = 0xFFE62020.toInt()
+        val brightRedDamage = 0xFFF21010.toInt()
+
+        val prevNeutral = IntArray(cw * ch) { neutralBg }
+        val baseScan = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = prevNeutral,
+            width = cw,
+            height = ch,
+            previousLuma = null,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+
+        // Headshot flash + LEFT perimeter red damage crescent
+        val headPlusDamage = IntArray(cw * ch) { neutralBg }
+        for (dy in -4..4) {
+            for (dx in -4..4) {
+                if (dx * dx + dy * dy > 6) {
+                    headPlusDamage[(ch / 2 + dy) * cw + (cw / 2 + dx)] = redEnemy
+                }
+            }
+        }
+        for (y in 10..15) {
+            for (x in 28..35) headPlusDamage[y * cw + x] = brightRedDamage // bright red headshot number above crosshair
+        }
+        for (y in 18..28) {
+            for (x in 2..4) headPlusDamage[y * cw + x] = brightRedDamage // outer-left damage crescent
+        }
+        val headScan = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = headPlusDamage,
+            width = cw,
+            height = ch,
+            previousLuma = baseScan.nextLuma,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+        assertTrue(headScan.enemyLocked)
+        assertEquals(com.example.ffmusic.FfHitFeedback.HEADSHOT_CONFIRMED, headScan.hitFeedback)
+        assertEquals(com.example.ffmusic.FfRadarAlert.LEFT, headScan.damageDirection)
+
+        // Sudden crisp white body-hit digits above enemy -> BODY_CHEST_HIT
+        val bodyHitFrame = IntArray(cw * ch) { neutralBg }
+        for (dy in -4..4) {
+            for (dx in -4..4) {
+                if (dx * dx + dy * dy > 6) {
+                    bodyHitFrame[(ch / 2 + dy) * cw + (cw / 2 + dx)] = redEnemy
+                }
+            }
+        }
+        for (y in 10..14) {
+            for (x in 28..36 step 2) bodyHitFrame[y * cw + x] = 0xFFFAFAFA.toInt()
+        }
+        val bodyScan = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = bodyHitFrame,
+            width = cw,
+            height = ch,
+            previousLuma = baseScan.nextLuma,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+        assertEquals(com.example.ffmusic.FfHitFeedback.BODY_CHEST_HIT, bodyScan.hitFeedback)
+
+        // 5. Auto-locate circular Fire Button in bottom-right crop
+        val fcW = 60
+        val fcH = 60
+        val fireCrop = IntArray(fcW * fcH) { darkArena }
+        val targetCx = 36
+        val targetCy = 34
+        val ringR = 11
+        for (y in 0 until fcH) {
+            for (x in 0 until fcW) {
+                val d = kotlin.math.hypot((x - targetCx).toDouble(), (y - targetCy).toDouble())
+                if (d in (ringR - 1.5)..(ringR + 1.5) || d <= 3.5) {
+                    fireCrop[y * fcW + x] = whiteBar
+                }
+            }
+        }
+        val fireBtn = com.example.ffmusic.FfLiveVisionAnalyzer.autoLocateFireButtonNormalized(
+            argbPixels = fireCrop,
+            cropW = fcW,
+            cropH = fcH,
+            cropStartXFrac = 0.68f,
+            cropStartYFrac = 0.50f,
+            cropWFrac = 0.30f,
+            cropHFrac = 0.44f
+        )
+        assertTrue("Fire button ring must be detected", fireBtn.found)
+        val expectedX = 0.68f + (36f / 60f) * 0.30f
+        val expectedY = 0.50f + (34f / 60f) * 0.44f
+        assertEquals(expectedX, fireBtn.xFraction, 0.04f)
+        assertEquals(expectedY, fireBtn.yFraction, 0.04f)
     }
 }
 
