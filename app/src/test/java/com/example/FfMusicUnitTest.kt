@@ -849,4 +849,262 @@ class FfMusicUnitTest {
         assertTrue(smgBallistics.targetSpeedMmPerSec > arBallistics.targetSpeedMmPerSec)
         assertTrue(arBallistics.targetSpeedMmPerSec > sniperBallistics.targetSpeedMmPerSec)
     }
+
+    @Test
+    fun liveVisionAnalyzer_detectsRedLockAndLeftRightTargetMovement() {
+        val w = 64
+        val h = 48
+        val neutralBg = 0xFF5A6570.toInt()
+        val redEnemy = 0xFFE62424.toInt()
+
+        // 1. Neutral ground + only a tiny 2px self-crosshair red dot at exact center -> MUST NOT false trigger!
+        val selfDotOnlyFrame = IntArray(w * h) { neutralBg }
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                selfDotOnlyFrame[(h / 2 + dy) * w + (w / 2 + dx)] = redEnemy
+            }
+        }
+        val scan1 = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = selfDotOnlyFrame,
+            width = w,
+            height = h,
+            previousLuma = null,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+        assertFalse("Tiny center overlay dot must not false-trigger enemy lock", scan1.enemyLocked)
+
+        // 2. Enemy turns Free Fire aim cone red & moves on the LEFT side -> MUST lock & suggest LEFT_RUN
+        val enemyLeftFrame = IntArray(w * h) { neutralBg }
+        for (y in (h / 2 - 8)..(h / 2 + 8)) {
+            for (x in 8..22) {
+                enemyLeftFrame[y * w + x] = redEnemy
+            }
+        }
+        for (dy in -6..6) {
+            for (dx in -6..6) {
+                if (dx * dx + dy * dy > 10) {
+                    enemyLeftFrame[(h / 2 + dy) * w + (w / 2 + dx)] = redEnemy
+                }
+            }
+        }
+        val scanLeft = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = enemyLeftFrame,
+            width = w,
+            height = h,
+            previousLuma = scan1.nextLuma,
+            baselineRedRatio = scan1.nextBaselineRedRatio,
+            ignoreInnerRedDot = true
+        )
+        assertTrue("Red reticle surge must trigger enemy lock", scanLeft.enemyLocked)
+        assertEquals(com.example.ffmusic.FfTargetMovement.LEFT_RUN, scanLeft.suggestedMovement)
+        assertEquals(
+            "WHIP ↖ → GLOO",
+            com.example.ffmusic.FfLiveVisionAnalyzer.buildQteActionPrompt(
+                enemyLocked = true,
+                movement = com.example.ffmusic.FfTargetMovement.LEFT_RUN,
+                playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP
+            )
+        )
+
+        // 3. Enemy target shifts onto RIGHT column -> MUST lock & suggest RIGHT_RUN
+        val enemyRightFrame = IntArray(w * h) { neutralBg }
+        for (y in (h / 2 - 8)..(h / 2 + 8)) {
+            for (x in 42..56) {
+                enemyRightFrame[y * w + x] = redEnemy
+            }
+        }
+        for (dy in -6..6) {
+            for (dx in -6..6) {
+                if (dx * dx + dy * dy > 10) {
+                    enemyRightFrame[(h / 2 + dy) * w + (w / 2 + dx)] = redEnemy
+                }
+            }
+        }
+        val scanRight = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = enemyRightFrame,
+            width = w,
+            height = h,
+            previousLuma = scanLeft.nextLuma,
+            baselineRedRatio = scan1.nextBaselineRedRatio,
+            ignoreInnerRedDot = true
+        )
+        assertTrue(scanRight.enemyLocked)
+        assertEquals(com.example.ffmusic.FfTargetMovement.RIGHT_RUN, scanRight.suggestedMovement)
+        assertNotNull(scanRight.estimatedMeters)
+    }
+
+    @Test
+    fun liveVisionAnalyzer_estimatesDistanceAndMinimapRadarDirections() {
+        val (closeBracket, closeM) = com.example.ffmusic.FfLiveVisionAnalyzer.estimateDistanceFromSpanRatio(0.55f)
+        val (midBracket, midM) = com.example.ffmusic.FfLiveVisionAnalyzer.estimateDistanceFromSpanRatio(0.22f)
+        val (longBracket, longM) = com.example.ffmusic.FfLiveVisionAnalyzer.estimateDistanceFromSpanRatio(0.09f)
+
+        assertEquals(com.example.ffmusic.FfEngagementRange.CLOSE_10M, closeBracket)
+        assertEquals(com.example.ffmusic.FfEngagementRange.MID_35M, midBracket)
+        assertEquals(com.example.ffmusic.FfEngagementRange.LONG_80M, longBracket)
+        assertTrue(closeM < midM && midM < longM)
+
+        // Tall close-range red target cluster -> CLOSE_10M
+        val w = 64
+        val h = 48
+        val neutralBg = 0xFF5A6570.toInt()
+        val redEnemy = 0xFFE62424.toInt()
+        val closeFrame = IntArray(w * h) { neutralBg }
+        for (y in 8..32) {
+            for (x in 26..38) {
+                closeFrame[y * w + x] = redEnemy
+            }
+        }
+        val closeScan = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = closeFrame,
+            width = w,
+            height = h,
+            previousLuma = null,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+        assertTrue(closeScan.enemyLocked)
+        assertEquals(com.example.ffmusic.FfEngagementRange.CLOSE_10M, closeScan.detectedRange)
+        assertTrue((closeScan.estimatedMeters ?: 99) <= 20)
+
+        // Minimap radar scanning: center arrow ignored, LEFT / RIGHT / FRONT / BACK detected
+        val mw = 48
+        val mh = 48
+        val mapBg = 0xFF3A443E.toInt()
+        val centerOnlyMap = IntArray(mw * mh) { mapBg }
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                centerOnlyMap[(mh / 2 + dy) * mw + (mw / 2 + dx)] = redEnemy
+            }
+        }
+        val clearRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = centerOnlyMap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertEquals(com.example.ffmusic.FfRadarAlert.NONE, clearRadar.alert)
+
+        val leftPingMap = IntArray(mw * mh) { mapBg }
+        for (y in 18..28) {
+            for (x in 4..12) {
+                leftPingMap[y * mw + x] = redEnemy
+            }
+        }
+        val leftRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = leftPingMap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertEquals(com.example.ffmusic.FfRadarAlert.LEFT, leftRadar.alert)
+
+        val backPingMap = IntArray(mw * mh) { mapBg }
+        for (y in 35..44) {
+            for (x in 19..29) {
+                backPingMap[y * mw + x] = redEnemy
+            }
+        }
+        val backRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = backPingMap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertEquals(com.example.ffmusic.FfRadarAlert.BACK, backRadar.alert)
+    }
+
+    @Test
+    fun inMatchDetector_distinguishesMatchHpAndWeaponSlotsFromLobby() {
+        val hpW = 60
+        val hpH = 20
+        val darkArena = 0xFF283038.toInt()
+        val whiteBar = 0xFFF4F6F8.toInt()
+
+        // 1. Dark Lobby / empty crop -> NO HP bar
+        val lobbyCrop = IntArray(hpW * hpH) { darkArena }
+        assertFalse(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBar(lobbyCrop, hpW, hpH))
+
+        // 2. Uniformly bright white sky/loading screen -> minRowRatio > 0.22 -> NO HP bar (anti-false-positive!)
+        val brightScreen = IntArray(hpW * hpH) { whiteBar }
+        assertFalse(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBar(brightScreen, hpW, hpH))
+
+        // 3. Crisp horizontal white HP bar in rows 9..11 across center-left -> TRUE!
+        val matchHpCrop = IntArray(hpW * hpH) { darkArena }
+        for (y in 9..11) {
+            for (x in 12..46) {
+                matchHpCrop[y * hpW + x] = whiteBar
+            }
+        }
+        assertTrue(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBottomHpBar(matchHpCrop, hpW, hpH))
+
+        // 4. Weapon slot bar: Highlighted Slot 1 (Primary), Slot 2 (Secondary), Slot 3 (Fist/Melee)
+        val wW = 90
+        val wH = 30
+        val slotBg = 0xFF1A2028.toInt()
+        val activeRedBorder = 0xFFE62020.toInt()
+        val activeWhite = 0xFFFFFFFF.toInt()
+
+        val slot1Crop = IntArray(wW * wH) { slotBg }
+        for (y in 4..25) {
+            for (x in 2..28) slot1Crop[y * wW + x] = activeWhite
+        }
+        val res1 = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeWeaponSlotBar(slot1Crop, wW, wH)
+        assertTrue(res1.hasWeaponHud)
+        assertEquals(com.example.ffmusic.FfWeaponSlot.SLOT_1_PRIMARY, res1.activeSlot)
+
+        val slot2Crop = IntArray(wW * wH) { slotBg }
+        for (y in 3..26) {
+            for (x in 32..57) slot2Crop[y * wW + x] = activeRedBorder
+        }
+        val res2 = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeWeaponSlotBar(slot2Crop, wW, wH)
+        assertTrue(res2.hasWeaponHud)
+        assertEquals(com.example.ffmusic.FfWeaponSlot.SLOT_2_SECONDARY, res2.activeSlot)
+
+        val slot3Crop = IntArray(wW * wH) { slotBg }
+        for (y in 4..25) {
+            for (x in 62..87) slot3Crop[y * wW + x] = activeWhite
+        }
+        val res3 = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeWeaponSlotBar(slot3Crop, wW, wH)
+        assertTrue(res3.hasWeaponHud)
+        assertEquals(com.example.ffmusic.FfWeaponSlot.SLOT_3_MELEE, res3.activeSlot)
+
+        // Melee equipped must warn player to swap gun when enemy locks
+        assertEquals(
+            "SWAP GUN / GLOO",
+            com.example.ffmusic.FfLiveVisionAnalyzer.buildQteActionPrompt(
+                enemyLocked = true,
+                movement = com.example.ffmusic.FfTargetMovement.CENTER_STILL,
+                playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+                inMatch = true,
+                activeWeaponSlot = com.example.ffmusic.FfWeaponSlot.SLOT_3_MELEE
+            )
+        )
+        assertEquals(
+            "LOBBY • STANDBY",
+            com.example.ffmusic.FfLiveVisionAnalyzer.buildQteActionPrompt(
+                enemyLocked = true,
+                movement = com.example.ffmusic.FfTargetMovement.CENTER_STILL,
+                playStyle = com.example.ffmusic.FfPlayStyle.ONE_TAP,
+                inMatch = false,
+                activeWeaponSlot = com.example.ffmusic.FfWeaponSlot.UNKNOWN
+            )
+        )
+    }
+
+    @Test
+    fun preferencesDefaults_autoEnableAllProHudFeaturesByDefault() {
+        val defaults = com.example.ffmusic.FfPreferencesState()
+        assertTrue(defaults.autoStartOnFfLaunch)
+        assertTrue(defaults.crosshairEnabled)
+        assertTrue(defaults.telemetryHudEnabled)
+        assertTrue(defaults.dragArcGuideEnabled)
+        assertTrue(defaults.footstepFocusActive)
+        assertTrue(defaults.cooldownHudEnabled)
+        assertTrue(defaults.matchOnlyHud)
+        assertTrue(defaults.autoVisionOnFfLaunch)
+        assertFalse(defaults.dragArcUnlocked)
+    }
 }
+

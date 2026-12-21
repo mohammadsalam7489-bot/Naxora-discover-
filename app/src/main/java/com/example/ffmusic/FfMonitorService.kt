@@ -85,6 +85,7 @@ class FfMonitorService : Service() {
         FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = true) }
 
         scope.launch {
+            runCatching { FfMusicPreferencesStore.ensureAutoProDefaultsIfNeeded(applicationContext) }
             // Hydrate immediately before flow emits
             val initial = runCatching { FfMusicPreferencesStore.getSnapshot(applicationContext) }.getOrNull()
             if (initial != null) {
@@ -158,6 +159,7 @@ class FfMonitorService : Service() {
                         showFreeFireDetectedNotification(event.packageName)
                     }
                     FfDetectionEvent.StopSessionAndPause -> {
+                        FfLiveVisionBus.consentDeclinedThisSession = false
                         cancelDetectedNotification()
                         FfMusicRuntimeBus.update {
                             it.copy(freeFireDetected = false, detectedPackage = null)

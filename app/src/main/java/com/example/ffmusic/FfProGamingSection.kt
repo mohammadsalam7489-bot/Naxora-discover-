@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -80,6 +81,7 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1360,6 +1362,7 @@ fun FfProHudControlsCard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val visionState by FfLiveVisionBus.state.collectAsStateWithLifecycle()
 
     fun ensureOverlayRunningIfAllowed() {
         if (permStatus.hasOverlayPermission && !isOverlaySessionActive) {
@@ -1418,7 +1421,7 @@ fun FfProHudControlsCard(
                 icon = Icons.Rounded.CenterFocusStrong,
                 accent = Color(prefs.crosshairAccent.colorHex),
                 title = "Sniper Aim Crosshair",
-                subtitle = "Click-through center reticle for AWM / M82B quick no-scope.",
+                subtitle = "Click-through center reticle + live lock brackets & ~m distance readout when Vision is ON.",
                 checked = prefs.crosshairEnabled,
                 testTag = "ff_hud_crosshair_switch",
                 onCheckedChange = { enable ->
@@ -1585,7 +1588,7 @@ fun FfProHudControlsCard(
                 icon = Icons.Rounded.Gesture,
                 accent = VerifiedGreen,
                 title = "Fire-Button Drag-Arc Guide",
-                subtitle = "Mathematical ↖ ↑ ↗ headshot drag path synced to your DPI & drag distance.",
+                subtitle = "Mathematical ↖ ↑ ↗ headshot drag path synced to your DPI & live enemy ~m range.",
                 checked = prefs.dragArcGuideEnabled,
                 testTag = "ff_hud_drag_arc_switch",
                 onCheckedChange = { enable ->
@@ -1609,7 +1612,7 @@ fun FfProHudControlsCard(
                                 FfMusicPreferencesStore.setDragArcUnlocked(context, nextUnlock)
                                 onFeedback(
                                     if (nextUnlock) {
-                                        "Drag-Arc UNLOCKED: Drag the circle onto your Fire button, then tap Lock."
+                                        "Drag-Arc UNLOCKED: Drag the ring onto your Fire button, then tap 🔒 TAP TO LOCK."
                                     } else {
                                         "Drag-Arc LOCKED: 100% click-through so your Fire button never blocks."
                                     }
@@ -1638,19 +1641,123 @@ fun FfProHudControlsCard(
                 }
             }
 
-            // 4. Footstep Focus Mode
+            // 3b. Live Enemy Aim Vision (MediaProjection Real-Time QTE, Distance ~m & Minimap Radar)
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.Visibility,
+                accent = ChampagneGold,
+                title = if (visionState.isActive) "Live Enemy Vision (ACTIVE)" else "Live Enemy Aim Vision (Real-Time QTE)",
+                subtitle = "Screen vision (with your permission) detects red aim-lock, estimates ~m range & scans top-left minimap radar.",
+                checked = visionState.isActive,
+                testTag = "ff_hud_live_vision_switch",
+                onCheckedChange = { enable ->
+                    if (enable) {
+                        scope.launch {
+                            FfMusicPreferencesStore.setDragArcGuideEnabled(context, true)
+                            ensureOverlayRunningIfAllowed()
+                            FfVisionConsentActivity.launch(context)
+                            onFeedback("Allow Screen Vision to turn on real-time enemy QTE prompts.")
+                        }
+                    } else {
+                        FfLiveVisionService.stop(context)
+                        onFeedback("Live Enemy Vision turned off.")
+                    }
+                }
+            )
+
+            if (visionState.isActive) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MidnightSurface,
+                    border = BorderStroke(
+                        0.8.dp,
+                        when {
+                            visionState.enemyLocked -> VerifiedGreen.copy(alpha = 0.7f)
+                            visionState.radarAlert != FfRadarAlert.NONE -> ChampagneGold.copy(alpha = 0.7f)
+                            visionState.inMatch -> ElectricCyan.copy(alpha = 0.6f)
+                            else -> TextSecondary.copy(alpha = 0.45f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ff_live_vision_status_banner")
+                ) {
+                    val mTxt = visionState.estimatedMeters?.let { "~${it}m (${visionState.detectedRange.shortLabel})" } ?: "--m"
+                    val radarTxt = "${visionState.radarAlert.arrow} ${visionState.radarAlert.label}"
+                    val duckTxt = if (prefs.footstepFocusActive && visionState.combatActive) " • 👣 DUCKED" else ""
+                    val bannerText = if (visionState.inMatch) {
+                        "IN MATCH (${visionState.activeWeaponSlot.shortLabel}) • ${visionState.qtePrompt} • Range: $mTxt • Radar: $radarTxt$duckTxt"
+                    } else {
+                        "IN LOBBY — Combat HUD auto-hidden until you enter a Match / Training"
+                    }
+                    Text(
+                        text = bannerText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = when {
+                            visionState.enemyLocked -> VerifiedGreen
+                            visionState.inMatch -> ElectricCyan
+                            else -> TextSecondary
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            // 3c. Match-Only Auto-HUD (Hide in Lobby / Menus)
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.Lock,
+                accent = VerifiedGreen,
+                title = "Match-Only Auto-HUD (Hide in Lobby)",
+                subtitle = "Hides crosshair, drag-arc & cooldown in Lobby/Menus — pops in live automatically when Match starts.",
+                checked = prefs.matchOnlyHud,
+                testTag = "ff_hud_match_only_switch",
+                onCheckedChange = { enable ->
+                    scope.launch {
+                        FfMusicPreferencesStore.setMatchOnlyHud(context, enable)
+                    }
+                }
+            )
+
+            // 3d. Auto-Start Live Vision on Free Fire launch
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.AutoAwesome,
+                accent = ChampagneGold,
+                title = "Auto-Start Live Vision in Free Fire",
+                subtitle = "Automatically prompts 1-tap Screen Vision when Free Fire opens for live arrows, range & auto-duck.",
+                checked = prefs.autoVisionOnFfLaunch,
+                testTag = "ff_hud_auto_vision_switch",
+                onCheckedChange = { enable ->
+                    scope.launch {
+                        FfMusicPreferencesStore.setAutoVisionOnFfLaunch(context, enable)
+                    }
+                }
+            )
+
+            // 4. Footstep Focus Mode (Auto-Ducks during combat when Live Vision is active)
             HudFeatureSwitchRow(
                 icon = Icons.AutoMirrored.Rounded.VolumeDown,
                 accent = SoftViolet,
-                title = "Footstep Focus (1-Tap Clutch)",
-                subtitle = "Drops music to 12% during final zone fights so footsteps stay crystal clear.",
+                title = if (visionState.isActive && prefs.footstepFocusActive) {
+                    "Footstep Focus (Smart Auto-Duck)"
+                } else {
+                    "Footstep Focus (Clutch Audio)"
+                },
+                subtitle = if (visionState.isActive) {
+                    "Auto-drops music to 12% only when radar or enemy lock triggers, then restores volume."
+                } else {
+                    "Drops music to 12% manually — or turn on Live Vision for automatic combat ducking."
+                },
                 checked = prefs.footstepFocusActive,
                 testTag = "ff_hud_footstep_switch",
                 onCheckedChange = { enable ->
                     scope.launch {
-                        FfMusicPreferencesStore.toggleFootstepFocus(context, enable)
+                        val smartMode = visionState.isActive
+                        FfMusicPreferencesStore.toggleFootstepFocus(context, enable, smartAutoMode = smartMode)
                         onFeedback(
-                            if (enable) "Footstep Focus ON (music ducked to 12%)." else "Music volume restored."
+                            when {
+                                !enable -> "Music volume restored."
+                                smartMode -> "Smart Footstep Auto-Duck ON (ducks to 12% on radar/enemy lock)."
+                                else -> "Footstep Focus ON (music ducked to 12%)."
+                            }
                         )
                     }
                 }
@@ -1951,20 +2058,20 @@ fun FfUserTrainingGuideCard(
                 TrainingGuideStepRow(
                     stepNumber = "2",
                     accent = VerifiedGreen,
-                    title = "Open Training Ground & Align Ring",
-                    body = "Launch Free Fire, tap the floating FF Music icon → tap ↗ Arc → tap ✥ Move, place the green ring directly on your Fire Button, then tap 🔒 Lock."
+                    title = "Training Ground → Align & Lock Ring",
+                    body = "Open Free Fire, tap the bubble → ↗ Arc → ✥ Move, place the green ring on your Fire Button, then tap 🔒 TAP TO LOCK right above the ring."
                 )
                 TrainingGuideStepRow(
                     stepNumber = "3",
                     accent = SoftViolet,
-                    title = "Switch Gun & Enemy Direction Live",
-                    body = "Changing weapons mid-match? Tap ${selectedPlayStyle.shortHudTag} inside the bubble for that gun's drag speed. Tap ↖ | ↑ | ↗ HUD pill when enemies strafe."
+                    title = "Enable 👁 Live Vision & Gun Switch",
+                    body = "Tap 👁 Live to detect Free Fire's red aim-lock & flash the live animated QTE whip arrow when an enemy appears! Tap ${selectedPlayStyle.shortHudTag} when switching guns."
                 )
                 TrainingGuideStepRow(
                     stepNumber = "4",
                     accent = ChampagneGold,
                     title = "2-Shot Match Auto-Fix",
-                    body = "Shots sticking on enemy chest? Tap 🧱Chest+ once. Bullets flying over head? Tap ↑Over- once. Inside Free Fire you can also tap ? on the bubble anytime."
+                    body = "Shots sticking on chest? Tap Chest+ once. Flying over head? Tap Over- once. Tap ? inside the floating panel anytime for help."
                 )
             }
         }

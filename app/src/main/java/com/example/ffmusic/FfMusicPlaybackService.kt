@@ -67,6 +67,8 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     private var statusMessage: String? = null
     private var consecutiveFailures = 0
     private val refreshedOnceTrackIds = mutableSetOf<String>()
+    private var latestVisionState = FfLiveVisionBus.state.value
+    private var hasAutoPromptedVisionThisSession = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -170,13 +172,34 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         }
 
         scope.launch {
+            runCatching { FfMusicPreferencesStore.ensureAutoProDefaultsIfNeeded(applicationContext) }
             FfMusicPreferencesStore.observe(applicationContext).collectLatest { prefs ->
                 currentPrefs = prefs
-                exoPlayer?.volume = prefs.musicVolume.coerceIn(0f, 1f)
+                exoPlayer?.volume = computeEffectiveVolume(prefs, latestVisionState)
                 if (isSessionActive) {
                     publishStateAndRefreshUi(includeNotification = true)
                 } else {
                     FfMusicRuntimeBus.update { it.copy(musicVolume = prefs.musicVolume) }
+                }
+            }
+        }
+
+        scope.launch {
+            FfLiveVisionBus.state.collectLatest { vision ->
+                val wasCombat = latestVisionState.combatActive
+                val wasActive = latestVisionState.isActive
+                val wasInMatch = latestVisionState.inMatch
+                val wasSlot = latestVisionState.activeWeaponSlot
+                latestVisionState = vision
+                if (wasCombat != vision.combatActive || wasActive != vision.isActive) {
+                    exoPlayer?.volume = computeEffectiveVolume(currentPrefs, vision)
+                }
+                if (isSessionActive &&
+                    (wasInMatch != vision.inMatch ||
+                        wasActive != vision.isActive ||
+                        wasSlot != vision.activeWeaponSlot)
+                ) {
+                    floatingController?.showOrUpdate(currentPrefs, buildCurrentSnapshot())
                 }
             }
         }
@@ -205,6 +228,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                 val showOverlayOnly = intent.getBooleanExtra(EXTRA_PREVIEW_OVERLAY_ONLY, false)
                 cancelDetectedNotification()
                 scope.launch {
+                    runCatching { FfMusicPreferencesStore.ensureAutoProDefaultsIfNeeded(applicationContext) }
                     val prefs = FfMusicPreferencesStore.getSnapshot(applicationContext)
                     currentPrefs = prefs
                     fullLibrary = FfMusicDatabase.getLibrary(applicationContext)
@@ -217,6 +241,18 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                     if (!showOverlayOnly) {
                         val targetIdx = resolveStartIndex(trackId)
                         playTrackAt(targetIdx, forceRefreshOnline = false)
+                        if (prefs.autoVisionOnFfLaunch &&
+                            !FfLiveVisionBus.state.value.isActive &&
+                            !FfLiveVisionBus.consentDeclinedThisSession &&
+                            FfMusicRuntimeBus.snapshot.value.freeFireDetected &&
+                            !hasAutoPromptedVisionThisSession
+                        ) {
+                            hasAutoPromptedVisionThisSession = true
+                            delay(450L)
+                            if (isSessionActive && !FfLiveVisionBus.state.value.isActive) {
+                                FfVisionConsentActivity.launch(applicationContext)
+                            }
+                        }
                     } else {
                         statusMessage = "Floating icon preview"
                         publishStateAndRefreshUi()
@@ -382,7 +418,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             isResolvingOnline = false
             statusMessage = null
             player.setMediaItem(item)
-            player.volume = currentPrefs.musicVolume.coerceIn(0f, 1f)
+            player.volume = computeEffectiveVolume(currentPrefs, latestVisionState)
             player.prepare()
             player.play()
             publishStateAndRefreshUi()
@@ -516,10 +552,46 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         }
     }
 
+    override fun onToggleLiveVision() {
+        scope.launch {
+            if (FfLiveVisionBus.state.value.isActive) {
+                FfLiveVisionService.stop(applicationContext)
+                statusMessage = "Live Aim Vision OFF"
+            } else {
+                if (!currentPrefs.dragArcGuideEnabled) {
+                    FfMusicPreferencesStore.setDragArcGuideEnabled(applicationContext, true)
+                }
+                FfVisionConsentActivity.launch(applicationContext)
+                statusMessage = "Confirm screen vision prompt…"
+            }
+            publishStateAndRefreshUi(includeNotification = false)
+        }
+    }
+
     override fun onToggleFootstepFocus() {
         scope.launch {
-            FfMusicPreferencesStore.toggleFootstepFocus(applicationContext, !currentPrefs.footstepFocusActive)
+            val nextActive = !currentPrefs.footstepFocusActive
+            val visionActive = FfLiveVisionBus.state.value.isActive
+            FfMusicPreferencesStore.toggleFootstepFocus(
+                context = applicationContext,
+                active = nextActive,
+                smartAutoMode = visionActive
+            )
+            statusMessage = when {
+                !nextActive -> "Footstep Focus OFF"
+                visionActive -> "Smart Footstep Auto-Duck ON"
+                else -> "Footstep Clutch 12%"
+            }
+            publishStateAndRefreshUi(includeNotification = false)
         }
+    }
+
+    private fun computeEffectiveVolume(prefs: FfPreferencesState, vision: FfLiveVisionState): Float {
+        if (prefs.footstepFocusActive && vision.isActive) {
+            val safeBase = if (prefs.musicVolume > 0.18f) prefs.musicVolume else prefs.savedPreDuckVolume
+            return if (vision.combatActive) 0.12f else safeBase.coerceIn(0.20f, 1f)
+        }
+        return prefs.musicVolume.coerceIn(0f, 1f)
     }
 
     override fun onCycleEngagementRange() {
@@ -691,7 +763,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
 
             isResolvingOnline = false
             player.setMediaItem(item)
-            player.volume = currentPrefs.musicVolume.coerceIn(0f, 1f)
+            player.volume = computeEffectiveVolume(currentPrefs, latestVisionState)
             player.prepare()
             player.play()
             publishStateAndRefreshUi()
@@ -705,9 +777,11 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         activeOnlineTrack = null
         isSessionActive = false
         isResolvingOnline = false
+        hasAutoPromptedVisionThisSession = false
         exoPlayer?.pause()
         exoPlayer?.stop()
         floatingController?.hide()
+        FfLiveVisionService.stop(applicationContext)
         statusMessage = null
         FfMusicRuntimeBus.update {
             it.copy(

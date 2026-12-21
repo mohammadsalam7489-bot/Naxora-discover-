@@ -56,6 +56,7 @@ class FfFloatingController(
         fun onToggleTelemetryHud()
         fun onToggleDragArc()
         fun onToggleDragArcLock()
+        fun onToggleLiveVision()
         fun onToggleFootstepFocus()
         fun onCycleEngagementRange()
         fun onCyclePlayStyle()
@@ -110,6 +111,7 @@ class FfFloatingController(
     private var rangeCycleBtn: TextView? = null
     private var dirCycleBtn: TextView? = null
     private var matchTunerRow: LinearLayout? = null
+    private var liveVisionBtn: TextView? = null
     private var chestFixBtn: TextView? = null
     private var overFixBtn: TextView? = null
     private var tuneStatusBtn: TextView? = null
@@ -124,6 +126,9 @@ class FfFloatingController(
             },
             onTargetMovementSelected = { movement ->
                 callbacks.onSelectTargetMovement(movement)
+            },
+            onLockDragArc = {
+                callbacks.onToggleDragArcLock()
             }
         )
     }
@@ -600,26 +605,31 @@ class FfFloatingController(
         subRow.addView(lockBtn)
         card.addView(subRow)
 
-        // Real-time Match Shot-Outcome Auto-Tuner (Chest Lock vs Over-Head Fix right inside Free Fire)
+        // Real-time Live Vision + Match Shot-Outcome Auto-Tuner
         val tunerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(4), 0, dp(1))
             visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
         }
-        val cFixBtn = makeHudChipButton("🧱Chest+", "Boost Sensitivity and Drag Arc if shots hit chest") {
+        val visionBtn = makeHudChipButton("👁 Live", "Toggle Live Enemy Aim Vision") {
+            callbacks.onToggleLiveVision()
+        }
+        val cFixBtn = makeHudChipButton("Chest+", "Boost Sensitivity and Drag Arc if shots hit chest") {
             callbacks.onAdjustMatchTuning(+1)
         }
-        val oFixBtn = makeHudChipButton("↑Over-", "Soften Sensitivity and Drag Arc if shots go above head") {
+        val oFixBtn = makeHudChipButton("Over-", "Soften Sensitivity and Drag Arc if shots go above head") {
             callbacks.onAdjustMatchTuning(-1)
         }
         val tStatBtn = makeHudChipButton("↺ 0", "Reset Match Sensitivity Tuning") {
             callbacks.onResetMatchTuning()
         }
+        liveVisionBtn = visionBtn
         chestFixBtn = cFixBtn
         overFixBtn = oFixBtn
         tuneStatusBtn = tStatBtn
         matchTunerRow = tunerRow
+        tunerRow.addView(visionBtn)
         tunerRow.addView(cFixBtn)
         tunerRow.addView(oFixBtn)
         tunerRow.addView(tStatBtn)
@@ -738,10 +748,10 @@ class FfFloatingController(
             setPadding(0, 0, 0, dp(3))
         }
         val steps = TextView(context).apply {
-            text = "1. Tap ↗ Arc → ✥ Move ring onto Fire Btn → 🔒 Lock\n" +
-                "2. Pick Gun (1-Tap/SMG/AR) + Distance (10m/35m)\n" +
-                "3. Tap ↖ | ↑ | ↗ HUD pill for enemy run side\n" +
-                "4. Chest lock? 🧱Chest+ | Over head? ↑Over-"
+            text = "1. Tap ↗ Arc → drag ring onto Fire Btn → tap 🔒 TAP TO LOCK\n" +
+                "2. Tap 👁 Live for auto red-aim & Left/Right QTE trigger\n" +
+                "3. Switch Gun (1-Tap/SMG/AR) & Distance (10m/35m)\n" +
+                "4. Chest lock? Chest+ | Over head? Over-"
             setTextColor(Color.parseColor("#DCE6FA"))
             textSize = 9.0f
             setLineSpacing(dp(2).toFloat(), 1f)
@@ -981,12 +991,26 @@ class FfFloatingController(
                 setStroke(dp(1), accent)
             }
         }
+        val visionNow = FfLiveVisionBus.state.value
         statusChip?.apply {
+            text = when {
+                visionNow.isActive && visionNow.inMatch && visionNow.activeWeaponSlot != FfWeaponSlot.UNKNOWN ->
+                    "MATCH • ${visionNow.activeWeaponSlot.shortLabel}"
+                visionNow.isActive && visionNow.inMatch -> "FF MATCH"
+                visionNow.isActive -> "FF LOBBY"
+                else -> "FF MUSIC"
+            }
             setTextColor(Color.BLACK)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(99).toFloat()
-                setColor(accent)
+                setColor(
+                    when {
+                        visionNow.isActive && visionNow.inMatch -> Color.parseColor("#24E38B")
+                        visionNow.isActive -> Color.parseColor("#38BDF8")
+                        else -> accent
+                    }
+                )
             }
         }
         playPauseBtn?.background = GradientDrawable().apply {
@@ -1051,11 +1075,24 @@ class FfFloatingController(
             styleHudChip(this, prefs.dragArcUnlocked, Color.parseColor("#FBBF24"))
         }
         matchTunerRow?.visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
+        val isVisionOn = visionNow.isActive
+        liveVisionBtn?.apply {
+            text = when {
+                isVisionOn && visionNow.inMatch -> "👁 MATCH"
+                isVisionOn -> "👁 LOBBY"
+                else -> "👁 Live"
+            }
+            styleHudChip(
+                this,
+                isVisionOn,
+                if (visionNow.inMatch) Color.parseColor("#24E38B") else Color.parseColor("#38BDF8")
+            )
+        }
         styleHudChip(chestFixBtn, prefs.matchTuningLevel > 0, Color.parseColor("#24E38B"))
         styleHudChip(overFixBtn, prefs.matchTuningLevel < 0, Color.parseColor("#2CE6FF"))
         tuneStatusBtn?.apply {
             val lvl = prefs.matchTuningLevel
-            text = if (lvl == 0) "Tune 0" else if (lvl > 0) "↺ +$lvl" else "↺ $lvl"
+            text = if (lvl == 0) "↺ 0" else if (lvl > 0) "↺ +$lvl" else "↺ $lvl"
             styleHudChip(this, lvl != 0, Color.parseColor("#FFD166"))
         }
     }

@@ -19,10 +19,12 @@ object FfMusicRuntimeBus {
     const val CHANNEL_MONITOR_ID = "naxora_ff_monitor"
     const val CHANNEL_DETECT_ID = "naxora_ff_detected"
     const val CHANNEL_PLAYBACK_ID = "naxora_ff_playback"
+    const val CHANNEL_VISION_ID = "naxora_ff_live_vision"
 
     const val NOTIF_MONITOR_ID = 7101
     const val NOTIF_DETECTED_ID = 7102
     const val NOTIF_PLAYBACK_ID = 7103
+    const val NOTIF_VISION_ID = 7104
 
     const val ACTION_NOT_NOW = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_NOT_NOW"
     const val ACTION_RESTART_MONITOR = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_RESTART_MONITOR"
@@ -77,6 +79,22 @@ object FfMusicRuntimeBus {
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
                     description = "Persistent gaming music playback & floating icon restore controls."
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+            )
+        }
+
+        if (manager.getNotificationChannel(CHANNEL_VISION_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_VISION_ID,
+                    "Live Aim Vision",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Active while center-reticle screen vision guides your drag direction."
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
