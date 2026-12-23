@@ -712,12 +712,200 @@ fun FfMusicSettingsScreen(
                     }
                 }
 
-                // 1a. Step-by-Step Free Fire Onboarding & Training Ground Guide
+                // 1a. Live Self-Test & Overlay Check Card
+                item(key = "ff_live_self_test") {
+                    val visionState by FfLiveVisionBus.state.collectAsStateWithLifecycle()
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MidnightSurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                !permStatus.hasOverlayPermission || !runtime.overlayAttachError.isNullOrBlank() ->
+                                    ErrorCoral.copy(alpha = 0.65f)
+                                runtime.isFloatingVisible -> VerifiedGreen.copy(alpha = 0.65f)
+                                else -> ElectricCyan.copy(alpha = 0.55f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ff_diagnostics_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SportsEsports,
+                                    contentDescription = null,
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Live Self-Test & Overlay Check",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black),
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Test overlays right here before opening Free Fire & inspect real OS blocks.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val chips = listOf(
+                                    Triple(
+                                        "Overlay",
+                                        if (!permStatus.hasOverlayPermission) "OFF"
+                                        else if (!runtime.overlayAttachError.isNullOrBlank()) "BLOCKED"
+                                        else if (runtime.isFloatingVisible) "ON SCREEN"
+                                        else "READY",
+                                        permStatus.hasOverlayPermission && runtime.overlayAttachError.isNullOrBlank()
+                                    ),
+                                    Triple(
+                                        "Detector",
+                                        if (runtime.monitorServiceRunning) "RUNNING" else "STOPPED",
+                                        runtime.monitorServiceRunning
+                                    ),
+                                    Triple(
+                                        "Usage",
+                                        if (permStatus.hasUsageAccess) "OK" else "MISSING",
+                                        permStatus.hasUsageAccess
+                                    ),
+                                    Triple(
+                                        "Battery",
+                                        if (permStatus.isIgnoringBatteryOptimization) "UNRESTRICTED" else "OPTIMIZED",
+                                        permStatus.isIgnoringBatteryOptimization
+                                    ),
+                                    Triple(
+                                        "Vision",
+                                        if (visionState.isActive) visionState.qtePrompt else "STANDBY",
+                                        visionState.isActive
+                                    )
+                                )
+                                chips.forEach { (label, value, ok) ->
+                                    val c = if (ok) VerifiedGreen else UnverifiedAmber
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = c.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.75.dp, c.copy(alpha = 0.45f))
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                            Text(
+                                                text = label.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                                                color = c
+                                            )
+                                            Text(
+                                                text = value,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 10.5.sp),
+                                                color = TextPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            val liveDiagnosticNote = runtime.overlayAttachError?.let { "Overlay error: $it" }
+                                ?: runtime.statusMessage
+                            if (!liveDiagnosticNote.isNullOrBlank()) {
+                                Text(
+                                    text = "Live status: $liveDiagnosticNote",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (!runtime.overlayAttachError.isNullOrBlank()) ErrorCoral else ElectricCyan
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (!FfPermissionHelper.hasOverlayPermission(context)) {
+                                            FfPermissionHelper.openOverlayPermissionSettings(context)
+                                            bannerFeedback = "Allow 'Display over other apps' first, then return and tap Test Overlays Now."
+                                        } else {
+                                            val ok = FfMusicPlaybackService.startPreviewHud(context)
+                                            bannerFeedback = if (ok) {
+                                                "12s Overlay Self-Test active — Crosshair, Drag Ring, Telemetry & N bubble are live now!"
+                                            } else {
+                                                "Android blocked starting the test overlay. Check battery/background permissions."
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricCyan,
+                                        contentColor = TextOnAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("ff_test_hud_now_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Layers,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (permStatus.hasOverlayPermission) "Test Overlays Now (12s)" else "Allow Overlay First",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                if (runtime.sessionActive) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            FfMusicPlaybackService.sendAction(
+                                                context,
+                                                FfMusicPlaybackService.ACTION_STOP_FF_SESSION
+                                            )
+                                            bannerFeedback = "Stopped overlay test session."
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ff_stop_hud_test_btn")
+                                    ) {
+                                        Text("Stop", fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "Fair-Play Notice: Android blocks external apps from reading Free Fire's 3D player positions, editing game sensitivity automatically, or injecting touches. Overlays act as visual training guides and screen-pixel helpers only.",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = TextMuted
+                            )
+                        }
+                    }
+                }
+
+                // 1b. Step-by-Step Free Fire Onboarding & Training Ground Guide
                 item(key = "ff_training_guide") {
                     FfUserTrainingGuideCard(selectedPlayStyle = prefs.selectedPlayStyle)
                 }
 
-                // 1b. Pro Sensitivity & Thumb-Drag Calibration Lab
+                // 1c. Pro Sensitivity & Thumb-Drag Calibration Lab
                 item(key = "ff_sensitivity_analyzer") {
                     FfSensitivityAnalyzerCard(
                         prefs = prefs,
@@ -725,7 +913,7 @@ fun FfMusicSettingsScreen(
                     )
                 }
 
-                // 1c. Safe Pro Gaming HUD Overlays
+                // 1d. Safe Pro Gaming HUD Overlays
                 item(key = "ff_pro_hud_controls") {
                     FfProHudControlsCard(
                         prefs = prefs,

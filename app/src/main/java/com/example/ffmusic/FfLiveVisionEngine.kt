@@ -71,6 +71,10 @@ data class FfLiveVisionState(
     val matchHeadHits: Int = 0,
     val matchBodyHits: Int = 0,
     val liveTuningHint: String? = null,
+    val flankAlert: FfRadarAlert = FfRadarAlert.NONE,
+    val isScopedIn: Boolean = false,
+    val autoTuningAppliedStep: Int = 0,
+    val autoFireAligned: Boolean = false,
     val matchElapsedSec: Int = 0,
     val combatElapsedSec: Int = 0,
     val confidence: Float = 0f,
@@ -87,6 +91,9 @@ object FfLiveVisionBus {
     private val _lastMatchReport = MutableStateFlow<FfMatchReport?>(null)
     val lastMatchReport: StateFlow<FfMatchReport?> = _lastMatchReport.asStateFlow()
 
+    private val _fireSnapEvent = MutableStateFlow<Pair<Long, String>?>(null)
+    val fireSnapEvent: StateFlow<Pair<Long, String>?> = _fireSnapEvent.asStateFlow()
+
     @Volatile
     var consentDeclinedThisSession: Boolean = false
 
@@ -102,8 +109,13 @@ object FfLiveVisionBus {
         _lastMatchReport.value = null
     }
 
+    fun emitFireSnapFeedback(message: String) {
+        _fireSnapEvent.value = System.currentTimeMillis() to message
+    }
+
     fun reset() {
         _state.value = FfLiveVisionState()
+        _fireSnapEvent.value = null
     }
 }
 
@@ -166,6 +178,14 @@ object FfLiveVisionAnalyzer {
         val recommendedSizePct: Int
     )
 
+    data class FlankMotionResult(
+        val flankAlert: FfRadarAlert,
+        val leftMotionRatio: Float,
+        val rightMotionRatio: Float,
+        val centerMotionRatio: Float,
+        val nextBandLuma: ByteArray
+    )
+
     fun analyzeCenterRoi(
         argbPixels: IntArray,
         width: Int,
@@ -190,9 +210,9 @@ object FfLiveVisionAnalyzer {
 
         val cx = width / 2
         val cy = height / 2
-        val reticleHalfW = (width * 0.22f).roundToInt().coerceAtLeast(4)
-        val reticleMinY = (cy - (height * 0.20f).roundToInt()).coerceAtLeast(0)
-        val reticleMaxY = (cy + (height * 0.14f).roundToInt()).coerceAtMost(height - 1)
+        val reticleHalfW = (width * 0.14f).roundToInt().coerceAtLeast(4)
+        val reticleMinY = (cy - (height * 0.14f).roundToInt()).coerceAtLeast(0)
+        val reticleMaxY = (cy + (height * 0.12f).roundToInt()).coerceAtMost(height - 1)
         val selfExclusionX = -(width * 0.04f)
         val selfExclusionY = height * 0.06f
         val hasPrev = previousLuma != null && previousLuma.size == width * height
@@ -327,7 +347,8 @@ object FfLiveVisionAnalyzer {
 
         val reticleRedRatio = if (reticleTotal > 0) reticleRedCount.toFloat() / reticleTotal.toFloat() else 0f
         val deltaRed = (reticleRedRatio - baselineRedRatio).coerceAtLeast(0f)
-        val enemyLocked = reticleRedCount >= 5 && (deltaRed >= 0.032f || reticleRedRatio >= 0.055f)
+        val minReticleHits = if (width < 80) 5 else 6
+        val enemyLocked = reticleRedCount >= minReticleHits && (deltaRed >= 0.032f || reticleRedRatio >= 0.055f)
 
         val nextBaseline = if (enemyLocked) {
             baselineRedRatio
@@ -483,7 +504,7 @@ object FfLiveVisionAnalyzer {
             }
         }
         val brightRatio = brightPixels.toFloat() / total.toFloat()
-        return brightRatio in 0.14f..0.48f && edgeTransitions >= width * 2
+        return brightRatio in 0.08f..0.48f && edgeTransitions >= width
     }
 
     /**
@@ -612,7 +633,7 @@ object FfLiveVisionAnalyzer {
             val r = (px ushr 16) and 0xFF
             val g = (px ushr 8) and 0xFF
             val b = px and 0xFF
-            binary[i] = r >= 175 && g >= 175 && b >= 175
+            binary[i] = r >= 152 && g >= 152 && b >= 152
         }
 
         // Slide a ring+core template to find the circular bullet button center
@@ -657,7 +678,7 @@ object FfLiveVisionAnalyzer {
                         val ringRatio = ringHits.toFloat() / ringTotal.toFloat()
                         val haloRatio = if (haloTotal > 0) haloHits.toFloat() / haloTotal.toFloat() else 0f
                         val score = ringRatio * 2.0f + (coreHits / (ringTotal.toFloat() + 1f)) - haloRatio * 1.2f
-                        if (ringRatio >= 0.26f && haloRatio <= 0.60f && score > bestScore) {
+                        if (ringRatio >= 0.21f && haloRatio <= 0.62f && score > bestScore) {
                             bestScore = score
                             bestCx = cx
                             bestCy = cy
@@ -668,7 +689,7 @@ object FfLiveVisionAnalyzer {
             }
         }
 
-        if (bestScore < 0.60f) {
+        if (bestScore < 0.48f) {
             return FireButtonDetectionResult(false, 0.84f, 0.74f, 50)
         }
         val normX = (cropStartXFrac + (bestCx.toFloat() / cropW.toFloat()) * cropWFrac).coerceIn(0.55f, 0.94f)
@@ -791,8 +812,8 @@ object FfLiveVisionAnalyzer {
                 if (d2 <= centerIgnoreR2 || d2 >= outerCircleR2) continue
 
                 totalSampled++
-                // Strictly pure crimson radar ping (never triggers on yellow/orange teammates or snow/terrain accents)
-                val isRadarCrimson = r >= 190 && g <= 92 && b <= 92 && (r - b) >= 95 && (r - g) >= 95
+                // Strictly pure crimson radar ping (rejects brownish-red roofs, yellow/orange teammates & snow/terrain accents)
+                val isRadarCrimson = r >= 205 && g <= 80 && b <= 80 && (r - b) >= 115 && (r - g) >= 115
                 if (isRadarCrimson) {
                     redCount++
                     if (abs(dx) > abs(dy)) {
@@ -806,7 +827,8 @@ object FfLiveVisionAnalyzer {
 
         val ratio = if (totalSampled > 0) redCount.toFloat() / totalSampled.toFloat() else 0f
         val delta = (ratio - baselineRedRatio).coerceAtLeast(0f)
-        val hasAlert = (delta >= 0.022f || ratio >= 0.048f) && redCount >= 6
+        val minRedCount = if (width < 60) 9 else 13
+        val hasAlert = (delta >= 0.026f || ratio >= 0.055f) && redCount >= minRedCount
 
         val nextBaseline = if (hasAlert) {
             baselineRedRatio
@@ -871,6 +893,210 @@ object FfLiveVisionAnalyzer {
             FfPlayStyle.SNIPER -> "FLICK $dirArrow → SWAP"
             FfPlayStyle.ALL_ROUNDER -> "DRAG $dirArrow NOW"
         }
+    }
+
+    /**
+     * "Sixth Sense" Peripheral Flank Motion Detector:
+     * Inspects a mid-screen horizontal combat panorama band (`y: 26%..66% H, x: 0%..100% W`).
+     * Compares left/right peripheral motion against center camera motion so camera panning does NOT
+     * false-trigger; only localized lateral movement on one flank while camera is steady fires LEFT/RIGHT.
+     */
+    fun analyzeFlankMotion(
+        argbPixels: IntArray,
+        width: Int,
+        height: Int,
+        previousBandLuma: ByteArray?
+    ): FlankMotionResult {
+        if (width < 48 || height < 12 || argbPixels.size < width * height) {
+            return FlankMotionResult(
+                flankAlert = FfRadarAlert.NONE,
+                leftMotionRatio = 0f,
+                rightMotionRatio = 0f,
+                centerMotionRatio = 0f,
+                nextBandLuma = previousBandLuma ?: ByteArray(0)
+            )
+        }
+        val nextLuma = ByteArray(width * height)
+        val hasPrev = previousBandLuma != null && previousBandLuma.size == width * height
+
+        val leftMinX = (width * 0.05f).roundToInt()
+        val leftMaxX = (width * 0.22f).roundToInt()
+        val centerMinX = (width * 0.36f).roundToInt()
+        val centerMaxX = (width * 0.64f).roundToInt()
+        val rightMinX = (width * 0.78f).roundToInt()
+        val rightMaxX = (width * 0.95f).roundToInt().coerceAtMost(width - 1)
+        val selfCutY = (height * 0.56f).roundToInt()
+        val selfCutX = (width * 0.48f).roundToInt()
+
+        var leftMoving = 0
+        var leftTotal = 0
+        var centerMoving = 0
+        var centerTotal = 0
+        var rightMoving = 0
+        var rightTotal = 0
+
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val idx = rowOffset + x
+                val px = argbPixels[idx]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val luma = ((r + (g shl 1) + b) ushr 2).coerceIn(0, 255)
+                nextLuma[idx] = luma.toByte()
+
+                if (!hasPrev) continue
+                val diff = abs(luma - (previousBandLuma!![idx].toInt() and 0xFF))
+                val isMoving = diff >= 24
+
+                when {
+                    x in leftMinX..leftMaxX -> {
+                        leftTotal++
+                        if (isMoving) leftMoving++
+                    }
+                    x in centerMinX..centerMaxX && !(y >= selfCutY && x <= selfCutX) -> {
+                        centerTotal++
+                        if (isMoving) centerMoving++
+                    }
+                    x in rightMinX..rightMaxX -> {
+                        rightTotal++
+                        if (isMoving) rightMoving++
+                    }
+                }
+            }
+        }
+
+        if (!hasPrev) {
+            return FlankMotionResult(
+                flankAlert = FfRadarAlert.NONE,
+                leftMotionRatio = 0f,
+                rightMotionRatio = 0f,
+                centerMotionRatio = 0f,
+                nextBandLuma = nextLuma
+            )
+        }
+
+        val leftRatio = if (leftTotal > 0) leftMoving.toFloat() / leftTotal.toFloat() else 0f
+        val centerRatio = if (centerTotal > 0) centerMoving.toFloat() / centerTotal.toFloat() else 0f
+        val rightRatio = if (rightTotal > 0) rightMoving.toFloat() / rightTotal.toFloat() else 0f
+
+        val cameraSteady = centerRatio <= 0.16f
+        val alert = if (!cameraSteady) {
+            FfRadarAlert.NONE
+        } else {
+            val leftDominant = leftRatio >= 0.16f &&
+                leftRatio >= rightRatio * 1.45f &&
+                leftRatio >= centerRatio + 0.09f
+            val rightDominant = rightRatio >= 0.16f &&
+                rightRatio >= leftRatio * 1.45f &&
+                rightRatio >= centerRatio + 0.09f
+            when {
+                leftDominant -> FfRadarAlert.LEFT
+                rightDominant -> FfRadarAlert.RIGHT
+                else -> FfRadarAlert.NONE
+            }
+        }
+
+        return FlankMotionResult(
+            flankAlert = alert,
+            leftMotionRatio = leftRatio,
+            rightMotionRatio = rightRatio,
+            centerMotionRatio = centerRatio,
+            nextBandLuma = nextLuma
+        )
+    }
+
+    /**
+     * Detects active Free Fire ADS Scope-In (2x / 4x / Sniper zoom frame) inside the center ROI
+     * by checking either dark outer sniper vignette corners OR symmetric dark reticle cross-axes.
+     */
+    fun analyzeScopeInState(
+        argbPixels: IntArray,
+        width: Int,
+        height: Int
+    ): Boolean {
+        if (width < 24 || height < 24 || argbPixels.size < width * height) return false
+        val cx = width / 2
+        val cy = height / 2
+
+        fun lumaAt(x: Int, y: Int): Int {
+            val px = argbPixels[y * width + x]
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            return (r + (g shl 1) + b) ushr 2
+        }
+
+        // 1. Check Sniper / Dark Circular Scope Vignette in outer corners vs center bore
+        val cornerW = (width * 0.16f).roundToInt().coerceAtLeast(3)
+        val cornerH = (height * 0.18f).roundToInt().coerceAtLeast(3)
+        var cornerLumaSum = 0L
+        var cornerCount = 0
+        val cornerBands = listOf(0 until cornerH, (height - cornerH) until height)
+        val cornerCols = listOf(0 until cornerW, (width - cornerW) until width)
+        for (yr in cornerBands) {
+            for (y in yr) {
+                for (xr in cornerCols) {
+                    for (x in xr) {
+                        cornerLumaSum += lumaAt(x, y)
+                        cornerCount++
+                    }
+                }
+            }
+        }
+        var coreLumaSum = 0L
+        var coreCount = 0
+        val coreR = (minOf(width, height) * 0.16f).roundToInt().coerceAtLeast(3)
+        for (y in (cy - coreR)..(cy + coreR)) {
+            for (x in (cx - coreR)..(cx + coreR)) {
+                coreLumaSum += lumaAt(x, y)
+                coreCount++
+            }
+        }
+        val avgCorner = if (cornerCount > 0) cornerLumaSum.toFloat() / cornerCount else 128f
+        val avgCore = if (coreCount > 0) coreLumaSum.toFloat() / coreCount else 128f
+        if (avgCorner <= 52f && (avgCore - avgCorner) >= 42f) {
+            return true
+        }
+
+        // 2. Check crisp 2x / 4x / Sniper cross-axis reticle lines across cy and cx
+        val offset = 4.coerceAtMost(minOf(width, height) / 6)
+        val hMinX = (width * 0.14f).roundToInt()
+        val hMaxX = (width * 0.86f).roundToInt().coerceAtMost(width - 1)
+        var hCrossHits = 0
+        var hSamples = 0
+        for (x in hMinX..hMaxX) {
+            if (abs(x - cx) <= 2) continue
+            hSamples++
+            val axisL = lumaAt(x, cy)
+            val topBg = lumaAt(x, (cy - offset).coerceAtLeast(0))
+            val botBg = lumaAt(x, (cy + offset).coerceAtMost(height - 1))
+            val avgBg = (topBg + botBg) * 0.5f
+            if (axisL <= 78 && (avgBg - axisL) >= 24f) {
+                hCrossHits++
+            }
+        }
+
+        val vMinY = (height * 0.14f).roundToInt()
+        val vMaxY = (height * 0.86f).roundToInt().coerceAtMost(height - 1)
+        var vCrossHits = 0
+        var vSamples = 0
+        for (y in vMinY..vMaxY) {
+            if (abs(y - cy) <= 2) continue
+            vSamples++
+            val axisL = lumaAt(cx, y)
+            val leftBg = lumaAt((cx - offset).coerceAtLeast(0), y)
+            val rightBg = lumaAt((cx + offset).coerceAtMost(width - 1), y)
+            val avgBg = (leftBg + rightBg) * 0.5f
+            if (axisL <= 78 && (avgBg - axisL) >= 24f) {
+                vCrossHits++
+            }
+        }
+
+        val hRatio = if (hSamples > 0) hCrossHits.toFloat() / hSamples.toFloat() else 0f
+        val vRatio = if (vSamples > 0) vCrossHits.toFloat() / vSamples.toFloat() else 0f
+        return hRatio >= 0.48f && vRatio >= 0.48f
     }
 
     fun isMatchPositiveFrame(

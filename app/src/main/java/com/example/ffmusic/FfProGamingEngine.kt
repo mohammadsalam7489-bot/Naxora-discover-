@@ -882,7 +882,14 @@ data class FfMatchReport(
     val suggestedScope4x: Int,
     val verdictTitle: String,
     val verdictTip: String,
-    val applied: Boolean = false
+    val applied: Boolean = false,
+    val currentSniperScope: Int = 88,
+    val currentFreeLook: Int = 140,
+    val suggestedSniperScope: Int = 88,
+    val suggestedFreeLook: Int = 140,
+    val recoilOvershoots: Int = 0,
+    val avgMatchFps: Int = 60,
+    val confidencePct: Int = 78
 ) {
     val totalHits: Int get() = (headHits + bodyHits).coerceAtLeast(0)
     val headshotRatePct: Int
@@ -900,46 +907,63 @@ object FfMatchReportAdvisor {
         radarAlertsCount: Int,
         primaryWeaponLabel: String,
         currentProfile: FfSensitivityProfile,
-        avgMatchFps: Int = 60
+        avgMatchFps: Int = 60,
+        recoilOvershoots: Int = 0
     ): FfMatchReport {
         val safeHead = headHits.coerceAtLeast(0)
         val safeBody = bodyHits.coerceAtLeast(0)
+        val safeOvershoot = recoilOvershoots.coerceAtLeast(0)
         val total = safeHead + safeBody
         val hsRate = if (total > 0) ((safeHead * 100f) / total).roundToInt().coerceIn(0, 100) else 0
 
-        // Calculate clean fair-play adjustment delta based on observed Body vs Head hit balance
+        // Calculate clean fair-play adjustment delta based on observed Body vs Head hits & Recoil Overshoots
         val rawDelta = when {
+            total < 2 && safeOvershoot >= 2 -> if (safeOvershoot >= 4) -5 else -3
             total < 2 -> 0
             hsRate <= 25 && safeBody >= 3 -> +8
             hsRate <= 42 && safeBody > safeHead -> +5
             hsRate in 43..58 -> +2
+            safeOvershoot >= 3 && safeHead < safeOvershoot && safeBody <= safeHead -> -3
             hsRate >= 72 -> 0
             else -> 0
         }
-        val fpsLagNudge = if (avgMatchFps in 20..44 && rawDelta >= 0) +2 else 0
+        val fpsLagNudge = if (avgMatchFps in 20..44 && rawDelta >= 0 && total >= 2) +2 else 0
         val recommendedDelta = (rawDelta + fpsLagNudge).coerceIn(-12, 12)
 
         val suggestedGen = (currentProfile.general + recommendedDelta).coerceIn(90, 200)
         val suggestedRd = (currentProfile.redDot + (recommendedDelta * 0.85f).roundToInt()).coerceIn(85, 200)
-        val suggested2x = (currentProfile.scope2x + (recommendedDelta * 0.6f).roundToInt()).coerceIn(70, 200)
+        val suggested2x = (currentProfile.scope2x + (recommendedDelta * 0.60f).roundToInt()).coerceIn(70, 200)
         val suggested4x = (currentProfile.scope4x + (recommendedDelta * 0.45f).roundToInt()).coerceIn(60, 200)
+        val suggestedAwm = (currentProfile.sniperScope + (recommendedDelta * 0.35f).roundToInt()).coerceIn(45, 180)
+        val suggestedLook = (currentProfile.freeLook + (recommendedDelta * 0.50f).roundToInt()).coerceIn(85, 200)
+
+        val confidencePct = (
+            62 +
+                (total * 4).coerceAtMost(24) +
+                (fightsCount.coerceAtLeast(0) * 3).coerceAtMost(10) +
+                (if (matchDurationSec >= 45) 3 else 0)
+            ).coerceIn(64, 99)
 
         val (title, tip) = when {
+            recommendedDelta <= -3 -> {
+                "Aim Overshoot ($safeOvershoot bursts)" to
+                    "Shots upar/recoil se bhatak rahe the: General $recommendedDelta kam karne se head pe stable chipkega."
+            }
             total < 2 -> {
                 "Match Logged (${matchDurationSec}s)" to
-                    "Fights kam the — next match me Live Vision on rakh ke aur hits record hone dein, ya neeche + / - se tune karein."
+                    "Hits kam record hue — current hardware profile ${currentProfile.general}/${currentProfile.redDot} ready hai, ya +/- se fine-tune karein."
             }
             recommendedDelta >= 6 -> {
                 "Chest-Lock Zyada ($hsRate% HS)" to
-                    "$safeBody body hits vs $safeHead head hits: General +$recommendedDelta badhane se drag chest se turant upar niklega."
+                    "$safeBody body vs $safeHead head hits: General +$recommendedDelta badhane se drag chest se turant head niklega."
             }
             recommendedDelta >= 2 -> {
                 "Almost Locked ($hsRate% HS)" to
-                    "Halka +$recommendedDelta boost dene se mid-range headshots aur fast lock honge."
+                    "Halka +$recommendedDelta boost dene se mid-range headshots aur tez lock honge."
             }
             else -> {
                 "Headshots Locked ($hsRate% HS)" to
-                    "$safeHead head vs $safeBody body hits — current sensitivity best match ho chuki hai!"
+                    "$safeHead head vs $safeBody body hits — aapki poori sensitivity bilkul sahi set hai!"
             }
         }
 
@@ -962,24 +986,76 @@ object FfMatchReportAdvisor {
             suggestedScope4x = suggested4x,
             verdictTitle = title,
             verdictTip = tip,
-            applied = false
+            applied = false,
+            currentSniperScope = currentProfile.sniperScope,
+            currentFreeLook = currentProfile.freeLook,
+            suggestedSniperScope = suggestedAwm,
+            suggestedFreeLook = suggestedLook,
+            recoilOvershoots = safeOvershoot,
+            avgMatchFps = avgMatchFps.coerceIn(15, 144),
+            confidencePct = confidencePct
         )
     }
 
     fun applyDeltaToProfile(
         profile: FfSensitivityProfile,
-        generalDelta: Int
+        generalDelta: Int,
+        metrics: FfHardwareMetrics? = null,
+        activeRange: FfEngagementRange = FfEngagementRange.MID_35M
     ): FfSensitivityProfile {
         val gen = (profile.general + generalDelta).coerceIn(90, 200)
         val rd = (profile.redDot + (generalDelta * 0.85f).roundToInt()).coerceIn(85, 200)
-        val s2x = (profile.scope2x + (generalDelta * 0.6f).roundToInt()).coerceIn(70, 200)
+        val s2x = (profile.scope2x + (generalDelta * 0.60f).roundToInt()).coerceIn(70, 200)
         val s4x = (profile.scope4x + (generalDelta * 0.45f).roundToInt()).coerceIn(60, 200)
+        val awm = (profile.sniperScope + (generalDelta * 0.35f).roundToInt()).coerceIn(45, 180)
+        val look = (profile.freeLook + (generalDelta * 0.50f).roundToInt()).coerceIn(85, 200)
+
+        if (metrics == null) {
+            return profile.copy(
+                general = gen,
+                redDot = rd,
+                scope2x = s2x,
+                scope4x = s4x,
+                sniperScope = awm,
+                freeLook = look
+            )
+        }
+
+        val closeBallistics = FfSensitivityCalculator.computeRangeBallistics(gen, rd, profile.playStyle, metrics, FfEngagementRange.CLOSE_10M)
+        val midBallistics = FfSensitivityCalculator.computeRangeBallistics(gen, rd, profile.playStyle, metrics, FfEngagementRange.MID_35M)
+        val longBallistics = FfSensitivityCalculator.computeRangeBallistics(gen, rd, profile.playStyle, metrics, FfEngagementRange.LONG_80M)
+        val activeBallistics = when (activeRange) {
+            FfEngagementRange.CLOSE_10M -> closeBallistics
+            FfEngagementRange.MID_35M -> midBallistics
+            FfEngagementRange.LONG_80M -> longBallistics
+        }
         return profile.copy(
             general = gen,
             redDot = rd,
             scope2x = s2x,
-            scope4x = s4x
+            scope4x = s4x,
+            sniperScope = awm,
+            freeLook = look,
+            optimalDragDistanceMm = activeBallistics.requiredDragMm,
+            closeDragMm = closeBallistics.requiredDragMm,
+            midDragMm = midBallistics.requiredDragMm,
+            longDragMm = longBallistics.requiredDragMm,
+            closeSpeedMmPerSec = closeBallistics.targetSpeedMmPerSec,
+            midSpeedMmPerSec = midBallistics.targetSpeedMmPerSec,
+            longSpeedMmPerSec = longBallistics.targetSpeedMmPerSec,
+            pitchDegPerMm = activeBallistics.estimatedPitchDegPerMm
         )
+    }
+
+    fun formatReportForClipboard(r: FfMatchReport): String {
+        val gen = if (r.applied) r.currentGeneral else r.suggestedGeneral
+        val rd = if (r.applied) r.currentRedDot else r.suggestedRedDot
+        val s2x = if (r.applied) r.currentScope2x else r.suggestedScope2x
+        val s4x = if (r.applied) r.currentScope4x else r.suggestedScope4x
+        val awm = if (r.applied) r.currentSniperScope else r.suggestedSniperScope
+        val look = if (r.applied) r.currentFreeLook else r.suggestedFreeLook
+        return "Free Fire Confirmed Sensitivity (${r.confidencePct}%): " +
+            "General=$gen | Red Dot=$rd | 2x Scope=$s2x | 4x Scope=$s4x | Sniper(AWM)=$awm | Free Look=$look"
     }
 
     fun serializeReport(r: FfMatchReport): String = JSONObject().apply {
@@ -994,14 +1070,21 @@ object FfMatchReportAdvisor {
         put("cRd", r.currentRedDot)
         put("c2x", r.currentScope2x)
         put("c4x", r.currentScope4x)
+        put("cAwm", r.currentSniperScope)
+        put("cLook", r.currentFreeLook)
         put("delta", r.recommendedDelta)
         put("sGen", r.suggestedGeneral)
         put("sRd", r.suggestedRedDot)
         put("s2x", r.suggestedScope2x)
         put("s4x", r.suggestedScope4x)
+        put("sAwm", r.suggestedSniperScope)
+        put("sLook", r.suggestedFreeLook)
         put("title", r.verdictTitle)
         put("tip", r.verdictTip)
         put("applied", r.applied)
+        put("overshoot", r.recoilOvershoots)
+        put("fps", r.avgMatchFps)
+        put("conf", r.confidencePct)
     }.toString()
 
     fun deserializeReport(raw: String?): FfMatchReport? {
@@ -1027,7 +1110,14 @@ object FfMatchReportAdvisor {
                 suggestedScope4x = j.optInt("s4x", 114),
                 verdictTitle = j.optString("title", "Match Logged"),
                 verdictTip = j.optString("tip", ""),
-                applied = j.optBoolean("applied", false)
+                applied = j.optBoolean("applied", false),
+                currentSniperScope = j.optInt("cAwm", 88),
+                currentFreeLook = j.optInt("cLook", 140),
+                suggestedSniperScope = j.optInt("sAwm", 88),
+                suggestedFreeLook = j.optInt("sLook", 140),
+                recoilOvershoots = j.optInt("overshoot", 0),
+                avgMatchFps = j.optInt("fps", 60),
+                confidencePct = j.optInt("conf", 78)
             )
         }.getOrNull()
     }

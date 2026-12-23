@@ -129,6 +129,10 @@ data class FfPreferencesState(
     val cooldownHudEnabled: Boolean = true,
     val cooldownPresetSec: Int = 45,
     val combatCleanMode: Boolean = true,
+    val hapticLockEnabled: Boolean = true,
+    val autoAdaptiveTuning: Boolean = true,
+    val sixthSenseFlankEnabled: Boolean = true,
+    val autoFireAlignDone: Boolean = false,
     val savedSensitivityJson: String = "",
     val lastMatchReportJson: String = ""
 )
@@ -150,7 +154,8 @@ data class FfPlaybackSnapshot(
     val detectedPackage: String? = null,
     val monitorServiceRunning: Boolean = false,
     val hasOverlayPermission: Boolean = true,
-    val overlayAttachError: String? = null
+    val overlayAttachError: String? = null,
+    val previewHudUntilMs: Long = 0L
 )
 
 sealed interface FfDetectionEvent {
@@ -352,7 +357,8 @@ object FfDetectionLogic {
 
     fun isFreeFirePackage(packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return false
-        return packageName.trim().lowercase(Locale.ROOT) in FREE_FIRE_PACKAGES
+        val lower = packageName.trim().lowercase(Locale.ROOT)
+        return lower in FREE_FIRE_PACKAGES || lower.startsWith("com.dts.freefire")
     }
 }
 

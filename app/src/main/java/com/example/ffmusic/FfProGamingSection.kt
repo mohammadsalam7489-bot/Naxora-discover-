@@ -1211,6 +1211,8 @@ fun FfSensitivityAnalyzerCard(
                                 currentRedDot = nextProfile.redDot,
                                 currentScope2x = nextProfile.scope2x,
                                 currentScope4x = nextProfile.scope4x,
+                                currentSniperScope = nextProfile.sniperScope,
+                                currentFreeLook = nextProfile.freeLook,
                                 applied = true
                             )
                             FfLiveVisionBus.emitMatchReport(updatedReport)
@@ -1284,9 +1286,9 @@ fun FfSensitivityAnalyzerCard(
 
                         Text(
                             text = if (report.recommendedDelta != 0 && !report.applied) {
-                                "Current Gen ${report.currentGeneral} / RD ${report.currentRedDot}  →  Suggested Gen ${report.suggestedGeneral} / RD ${report.suggestedRedDot} / 2x ${report.suggestedScope2x}"
+                                "Suggested (${report.confidencePct}%): Gen ${report.currentGeneral}→${report.suggestedGeneral} • RD ${report.currentRedDot}→${report.suggestedRedDot} • 2x ${report.suggestedScope2x} • 4x ${report.suggestedScope4x} • AWM ${report.suggestedSniperScope} • Look ${report.suggestedFreeLook}"
                             } else {
-                                "Active Gen ${report.currentGeneral} • Red Dot ${report.currentRedDot} • 2x ${report.currentScope2x} • 4x ${report.currentScope4x}"
+                                "Active Gen ${report.currentGeneral} • RD ${report.currentRedDot} • 2x ${report.currentScope2x} • 4x ${report.currentScope4x} • AWM ${report.currentSniperScope} • Look ${report.currentFreeLook}"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = ElectricCyan
@@ -1622,7 +1624,7 @@ fun FfProHudControlsCard(
                 icon = Icons.Rounded.CenterFocusStrong,
                 accent = Color(prefs.crosshairAccent.colorHex),
                 title = "Sniper Aim Crosshair",
-                subtitle = "Click-through center reticle + live lock brackets & ~m distance readout when Vision is ON.",
+                subtitle = "Click-through center reticle + estimated ~m brackets when Screen Vision spots a red aim-reticle.",
                 checked = prefs.crosshairEnabled,
                 testTag = "ff_hud_crosshair_switch",
                 onCheckedChange = { enable ->
@@ -1881,8 +1883,8 @@ fun FfProHudControlsCard(
             HudFeatureSwitchRow(
                 icon = Icons.Rounded.Visibility,
                 accent = ChampagneGold,
-                title = if (visionState.isActive) "Live Enemy Vision (ACTIVE)" else "Live Enemy Aim Vision (Real-Time QTE)",
-                subtitle = "Detects red aim-lock, ~m range, Body/Head hit flash, gun class (1-TAP/SMG/AR), 360° damage & minimap radar.",
+                title = if (visionState.isActive) "Live Aim Vision (ACTIVE)" else "Live Aim Vision (Screen Pixel Trainer)",
+                subtitle = "Uses Android screen capture to react to red aim-reticle pixels, estimated ~m, hit flashes & minimap pings (accuracy varies by HUD & contrast).",
                 checked = visionState.isActive,
                 testTag = "ff_hud_live_vision_switch",
                 onCheckedChange = { enable ->
@@ -1890,8 +1892,11 @@ fun FfProHudControlsCard(
                         scope.launch {
                             FfMusicPreferencesStore.setDragArcGuideEnabled(context, true)
                             ensureOverlayRunningIfAllowed()
-                            FfVisionConsentActivity.launch(context)
-                            onFeedback("Allow Screen Vision to turn on real-time enemy QTE prompts.")
+                            val launched = FfVisionConsentActivity.launch(context)
+                            onFeedback(
+                                if (launched) "Allow Android Screen Capture to enable live pixel scanning."
+                                else "Could not open Screen Capture prompt right now."
+                            )
                         }
                     } else {
                         FfLiveVisionService.stop(context)
@@ -1920,14 +1925,20 @@ fun FfProHudControlsCard(
                         .testTag("ff_live_vision_status_banner")
                 ) {
                     val mTxt = visionState.estimatedMeters?.let { "~${it}m (${visionState.detectedRange.shortLabel})" } ?: "--m"
-                    val radarTxt = "${visionState.radarAlert.arrow} ${visionState.radarAlert.label}"
+                    val radarTxt = when {
+                        visionState.radarAlert != FfRadarAlert.NONE -> "${visionState.radarAlert.arrow} ${visionState.radarAlert.label}"
+                        visionState.flankAlert != FfRadarAlert.NONE -> "FLANK ${visionState.flankAlert.arrow}"
+                        else -> "CLEAR"
+                    }
+                    val adsTxt = if (visionState.isScopedIn) " • 🎯ADS" else ""
                     val duckTxt = if (prefs.footstepFocusActive && visionState.combatActive) " • 👣 DUCKED" else ""
                     val hpTxt = if (visionState.lowHpAlert) " • 🛡 LOW HP" else ""
+                    val autoTxt = if (visionState.autoTuningAppliedStep > 0) " • ⚡AUTO+${visionState.autoTuningAppliedStep}" else ""
                     val weaponTxt = "${visionState.weaponClass.badgeIcon} ${visionState.weaponClass.shortLabel}"
                     val bannerText = when {
                         !visionState.inMatch -> "IN LOBBY — Combat HUD auto-hidden until you enter a Match / Training"
                         visionState.inBuyPhase -> "🛒 CS BUY PHASE ($weaponTxt) • HUD Quiet till Round Starts"
-                        else -> "IN MATCH ($weaponTxt) • ${visionState.qtePrompt} • Range: $mTxt • H:${visionState.matchHeadHits}/B:${visionState.matchBodyHits} • Radar: $radarTxt$hpTxt$duckTxt"
+                        else -> "IN MATCH ($weaponTxt$adsTxt) • ${visionState.qtePrompt} • Range: $mTxt • H:${visionState.matchHeadHits}/B:${visionState.matchBodyHits}$autoTxt • Radar: $radarTxt$hpTxt$duckTxt"
                     }
                     Text(
                         text = bannerText,
@@ -1979,12 +1990,57 @@ fun FfProHudControlsCard(
                 icon = Icons.Rounded.AutoAwesome,
                 accent = ChampagneGold,
                 title = "Auto-Start Live Vision in Free Fire",
-                subtitle = "Automatically prompts 1-tap Screen Vision when Free Fire opens for live arrows, range & auto-duck.",
+                subtitle = "Automatically prompts 1-tap Screen Vision when Free Fire opens + auto-aligns your Fire Ring on first match.",
                 checked = prefs.autoVisionOnFfLaunch,
                 testTag = "ff_hud_auto_vision_switch",
                 onCheckedChange = { enable ->
                     scope.launch {
                         FfMusicPreferencesStore.setAutoVisionOnFfLaunch(context, enable)
+                    }
+                }
+            )
+
+            // 3f. Sixth-Sense Peripheral Flank Detector
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.Visibility,
+                accent = ElectricCyan,
+                title = "Sixth-Sense Flank Warning (Auto)",
+                subtitle = "Detects sudden Left/Right edge movement when camera is steady & flashes flank arc + auto-ducks music before shots fire.",
+                checked = prefs.sixthSenseFlankEnabled,
+                testTag = "ff_hud_flank_switch",
+                onCheckedChange = { enable ->
+                    scope.launch {
+                        FfMusicPreferencesStore.setSixthSenseFlankEnabled(context, enable)
+                    }
+                }
+            )
+
+            // 3g. Auto Headshot Drag Tuner
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.Bolt,
+                accent = VerifiedGreen,
+                title = "Auto Headshot Tuner (+Drag on Chest Hits)",
+                subtitle = "Automatically steps up drag lift & sensitivity by +1 if 2 chest locks happen back-to-back in a fight.",
+                checked = prefs.autoAdaptiveTuning,
+                testTag = "ff_hud_auto_tuner_switch",
+                onCheckedChange = { enable ->
+                    scope.launch {
+                        FfMusicPreferencesStore.setAutoAdaptiveTuning(context, enable)
+                    }
+                }
+            )
+
+            // 3h. Tactile Haptic Lock Pulse
+            HudFeatureSwitchRow(
+                icon = Icons.Rounded.Gesture,
+                accent = SoftViolet,
+                title = "Tactile Haptic Lock Pulse",
+                subtitle = "Crisp micro-vibration tick on red enemy lock, double-tick on Headshot Lock, and alert pulse on flank/damage.",
+                checked = prefs.hapticLockEnabled,
+                testTag = "ff_hud_haptic_lock_switch",
+                onCheckedChange = { enable ->
+                    scope.launch {
+                        FfMusicPreferencesStore.setHapticLockEnabled(context, enable)
                     }
                 }
             )
@@ -2309,8 +2365,8 @@ fun FfUserTrainingGuideCard(
                 TrainingGuideStepRow(
                     stepNumber = "1",
                     accent = ElectricCyan,
-                    title = "Calibrate & Copy Into Free Fire",
-                    body = "Select your Gun (${selectedPlayStyle.label}), match your Fire Btn %, do 3 swipe flicks below, and enter General / Red Dot / 2x in Free Fire Settings."
+                    title = "Calibrate & Enter Manually in Free Fire",
+                    body = "Select your Gun (${selectedPlayStyle.label}), match your Fire Btn %, do 3 swipe flicks below, then type General / Red Dot / 2x inside Free Fire Settings (Android apps cannot edit game settings)."
                 )
                 TrainingGuideStepRow(
                     stepNumber = "2",
@@ -2322,12 +2378,12 @@ fun FfUserTrainingGuideCard(
                     stepNumber = "3",
                     accent = SoftViolet,
                     title = "Enable 👁 Live Vision & Gun Switch",
-                    body = "Tap 👁 Live to detect Free Fire's red aim-lock & flash the live animated QTE whip arrow when an enemy appears! Tap ${selectedPlayStyle.shortHudTag} when switching guns."
+                    body = "Tap 👁 Live to allow Android screen pixel scanning. When Free Fire's crosshair turns red on an enemy, the Drag-Arc QTE ring animates as a trainer (tap ${selectedPlayStyle.shortHudTag} manually if needed)."
                 )
                 TrainingGuideStepRow(
                     stepNumber = "4",
                     accent = ChampagneGold,
-                    title = "2-Shot Match Auto-Fix",
+                    title = "2-Shot Match Quick Tune",
                     body = "Shots sticking on chest? Tap Chest+ once. Flying over head? Tap Over- once. Tap ? inside the floating panel anytime for help."
                 )
             }

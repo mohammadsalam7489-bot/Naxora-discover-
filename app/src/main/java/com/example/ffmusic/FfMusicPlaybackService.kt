@@ -69,7 +69,9 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     private val refreshedOnceTrackIds = mutableSetOf<String>()
     private var latestVisionState = FfLiveVisionBus.state.value
     private var hasAutoPromptedVisionThisSession = false
+    private var pendingManualSnapAfterVisionStart = false
     private var lastKnownOverlayPermission = true
+    private var previewHudUntilMs = 0L
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -186,6 +188,16 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         }
 
         scope.launch {
+            FfLiveVisionBus.fireSnapEvent.collectLatest { event ->
+                if (event != null && isSessionActive) {
+                    statusMessage = event.second
+                    floatingController?.markManualHudPreview(3_500L)
+                    publishStateAndRefreshUi(includeNotification = false)
+                }
+            }
+        }
+
+        scope.launch {
             FfLiveVisionBus.state.collectLatest { vision ->
                 val wasCombat = latestVisionState.combatActive
                 val wasLowHp = latestVisionState.lowHpAlert
@@ -194,8 +206,22 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                 val wasBuy = latestVisionState.inBuyPhase
                 val wasSlot = latestVisionState.activeWeaponSlot
                 val wasClass = latestVisionState.weaponClass
+                val wasScoped = latestVisionState.isScopedIn
+                val wasFlank = latestVisionState.flankAlert
                 latestVisionState = vision
-                if (wasCombat != vision.combatActive || wasLowHp != vision.lowHpAlert || wasActive != vision.isActive) {
+                if (!wasActive && vision.isActive && pendingManualSnapAfterVisionStart) {
+                    pendingManualSnapAfterVisionStart = false
+                    scope.launch {
+                        delay(350L)
+                        if (isSessionActive && FfLiveVisionBus.state.value.isActive) {
+                            isOverlayExpanded = false
+                            floatingController?.collapseForCleanScan()
+                            delay(150L)
+                            FfLiveVisionService.requestAutoLocateFireButton(applicationContext, manual = true)
+                        }
+                    }
+                }
+                if (wasCombat != vision.combatActive || wasLowHp != vision.lowHpAlert || wasActive != vision.isActive || wasFlank != vision.flankAlert) {
                     exoPlayer?.volume = computeEffectiveVolume(currentPrefs, vision)
                 }
                 if (isSessionActive &&
@@ -204,7 +230,9 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                         wasBuy != vision.inBuyPhase ||
                         wasCombat != vision.combatActive ||
                         wasSlot != vision.activeWeaponSlot ||
-                        wasClass != vision.weaponClass)
+                        wasClass != vision.weaponClass ||
+                        wasScoped != vision.isScopedIn ||
+                        wasFlank != vision.flankAlert)
                 ) {
                     floatingController?.showOrUpdate(currentPrefs, buildCurrentSnapshot())
                 }
@@ -215,6 +243,12 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         progressJob = scope.launch {
             while (isActive) {
                 if (isSessionActive) {
+                    val nowMs = System.currentTimeMillis()
+                    val previewExpired = previewHudUntilMs > 0L && nowMs >= previewHudUntilMs
+                    if (previewExpired) {
+                        previewHudUntilMs = 0L
+                        statusMessage = "Overlay self-test finished"
+                    }
                     val hasOverlayNow = FfPermissionHelper.hasOverlayPermission(applicationContext)
                     val overlayPermChanged = hasOverlayNow != lastKnownOverlayPermission
                     lastKnownOverlayPermission = hasOverlayNow
@@ -223,8 +257,18 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                     ) {
                         statusMessage = null
                     }
+                    if (hasOverlayNow &&
+                        currentPrefs.autoVisionOnFfLaunch &&
+                        !FfLiveVisionBus.state.value.isActive &&
+                        !FfLiveVisionBus.consentDeclinedThisSession &&
+                        !hasAutoPromptedVisionThisSession &&
+                        FfMusicRuntimeBus.snapshot.value.freeFireDetected
+                    ) {
+                        hasAutoPromptedVisionThisSession = true
+                        FfVisionConsentActivity.launch(applicationContext)
+                    }
                     val includePos = exoPlayer?.isPlaying == true
-                    if (includePos || overlayPermChanged) {
+                    if (includePos || overlayPermChanged || previewExpired) {
                         publishStateAndRefreshUi(includeNotification = overlayPermChanged)
                     } else {
                         floatingController?.showOrUpdate(currentPrefs, buildCurrentSnapshot())
@@ -283,6 +327,28 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                         }
                         publishStateAndRefreshUi()
                     }
+                }
+            }
+            ACTION_PREVIEW_HUD -> {
+                scope.launch {
+                    runCatching { FfMusicPreferencesStore.ensureAutoProDefaultsIfNeeded(applicationContext) }
+                    val prefs = FfMusicPreferencesStore.getSnapshot(applicationContext)
+                    currentPrefs = if (prefs.isIconHidden) {
+                        FfMusicPreferencesStore.setIconHidden(applicationContext, false)
+                        prefs.copy(isIconHidden = false)
+                    } else {
+                        prefs
+                    }
+                    isSessionActive = true
+                    previewHudUntilMs = System.currentTimeMillis() + 12_000L
+                    val hasOverlay = FfPermissionHelper.hasOverlayPermission(applicationContext)
+                    lastKnownOverlayPermission = hasOverlay
+                    statusMessage = if (hasOverlay) {
+                        "Live Overlay Self-Test active (12s)"
+                    } else {
+                        "Allow Display over other apps to show N icon & Pro HUD"
+                    }
+                    publishStateAndRefreshUi()
                 }
             }
             ACTION_TOGGLE_PLAY_PAUSE -> onTogglePlayPause()
@@ -545,6 +611,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     }
 
     override fun onPositionSaved(xFraction: Float, yFraction: Float) {
+        currentPrefs = currentPrefs.copy(iconPosXFraction = xFraction, iconPosYFraction = yFraction)
         scope.launch {
             FfMusicPreferencesStore.setIconPosition(applicationContext, xFraction, yFraction)
         }
@@ -555,81 +622,123 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         publishStateAndRefreshUi(includeNotification = false)
     }
 
+    private fun applyOptimisticPrefsAndPreview(
+        status: String? = null,
+        previewMs: Long = 4_000L,
+        transform: (FfPreferencesState) -> FfPreferencesState
+    ) {
+        currentPrefs = transform(currentPrefs)
+        if (status != null) {
+            statusMessage = status
+        }
+        floatingController?.markManualHudPreview(previewMs)
+        publishStateAndRefreshUi(includeNotification = false)
+    }
+
     override fun onToggleCrosshair() {
+        val next = !currentPrefs.crosshairEnabled
+        applyOptimisticPrefsAndPreview(if (next) "Crosshair ON" else "Crosshair OFF") {
+            it.copy(crosshairEnabled = next)
+        }
         scope.launch {
-            FfMusicPreferencesStore.setCrosshairEnabled(applicationContext, !currentPrefs.crosshairEnabled)
+            FfMusicPreferencesStore.setCrosshairEnabled(applicationContext, next)
         }
     }
 
     override fun onToggleTelemetryHud() {
+        val next = !currentPrefs.telemetryHudEnabled
+        applyOptimisticPrefsAndPreview(if (next) "FPS/Ping HUD ON" else "FPS/Ping HUD OFF") {
+            it.copy(telemetryHudEnabled = next)
+        }
         scope.launch {
-            FfMusicPreferencesStore.setTelemetryHudEnabled(applicationContext, !currentPrefs.telemetryHudEnabled)
+            FfMusicPreferencesStore.setTelemetryHudEnabled(applicationContext, next)
         }
     }
 
     override fun onToggleDragArc() {
+        val next = !currentPrefs.dragArcGuideEnabled
+        applyOptimisticPrefsAndPreview(if (next) "Drag-Arc Guide ON" else "Drag-Arc Guide OFF") {
+            it.copy(dragArcGuideEnabled = next)
+        }
         scope.launch {
-            FfMusicPreferencesStore.setDragArcGuideEnabled(applicationContext, !currentPrefs.dragArcGuideEnabled)
+            FfMusicPreferencesStore.setDragArcGuideEnabled(applicationContext, next)
         }
     }
 
     override fun onToggleDragArcLock() {
+        val next = !currentPrefs.dragArcUnlocked
+        applyOptimisticPrefsAndPreview(if (next) "Drag green ring onto Fire Btn" else "Fire Ring Locked") {
+            it.copy(dragArcUnlocked = next)
+        }
         scope.launch {
-            FfMusicPreferencesStore.setDragArcUnlocked(applicationContext, !currentPrefs.dragArcUnlocked)
+            FfMusicPreferencesStore.setDragArcUnlocked(applicationContext, next)
         }
     }
 
     override fun onToggleLiveVision() {
         scope.launch {
             if (FfLiveVisionBus.state.value.isActive) {
+                pendingManualSnapAfterVisionStart = false
                 FfLiveVisionService.stop(applicationContext)
                 statusMessage = "Live Aim Vision OFF"
             } else {
                 if (!currentPrefs.dragArcGuideEnabled) {
+                    currentPrefs = currentPrefs.copy(dragArcGuideEnabled = true)
                     FfMusicPreferencesStore.setDragArcGuideEnabled(applicationContext, true)
                 }
                 FfVisionConsentActivity.launch(applicationContext)
-                statusMessage = "Confirm screen vision prompt…"
+                statusMessage = "Confirm Screen Capture prompt…"
             }
+            floatingController?.markManualHudPreview(3_500L)
             publishStateAndRefreshUi(includeNotification = false)
         }
     }
 
     override fun onToggleFootstepFocus() {
+        val nextActive = !currentPrefs.footstepFocusActive
+        val visionActive = FfLiveVisionBus.state.value.isActive
+        val msg = when {
+            !nextActive -> "Footstep Focus OFF"
+            visionActive -> "Smart Footstep Auto-Duck ON"
+            else -> "Footstep Clutch 12%"
+        }
+        applyOptimisticPrefsAndPreview(msg) {
+            it.copy(footstepFocusActive = nextActive)
+        }
         scope.launch {
-            val nextActive = !currentPrefs.footstepFocusActive
-            val visionActive = FfLiveVisionBus.state.value.isActive
             FfMusicPreferencesStore.toggleFootstepFocus(
                 context = applicationContext,
                 active = nextActive,
                 smartAutoMode = visionActive
             )
-            statusMessage = when {
-                !nextActive -> "Footstep Focus OFF"
-                visionActive -> "Smart Footstep Auto-Duck ON"
-                else -> "Footstep Clutch 12%"
-            }
-            publishStateAndRefreshUi(includeNotification = false)
+            exoPlayer?.volume = computeEffectiveVolume(currentPrefs, latestVisionState)
         }
     }
 
     private fun computeEffectiveVolume(prefs: FfPreferencesState, vision: FfLiveVisionState): Float {
         if (prefs.footstepFocusActive && vision.isActive) {
             val safeBase = if (prefs.musicVolume > 0.18f) prefs.musicVolume else prefs.savedPreDuckVolume
-            return if (vision.combatActive || vision.lowHpAlert) 0.12f else safeBase.coerceIn(0.20f, 1f)
+            return if (vision.combatActive || vision.lowHpAlert || vision.flankAlert != FfRadarAlert.NONE) 0.12f else safeBase.coerceIn(0.20f, 1f)
         }
         return prefs.musicVolume.coerceIn(0f, 1f)
     }
 
     override fun onCycleEngagementRange() {
+        val nextRange = currentPrefs.activeRange.next()
+        applyOptimisticPrefsAndPreview("Range: ${nextRange.shortLabel}") {
+            it.copy(activeRange = nextRange)
+        }
         scope.launch {
-            FfMusicPreferencesStore.setActiveRange(applicationContext, currentPrefs.activeRange.next())
+            FfMusicPreferencesStore.setActiveRange(applicationContext, nextRange)
         }
     }
 
     override fun onCyclePlayStyle() {
+        val nextStyle = currentPrefs.selectedPlayStyle.next()
+        applyOptimisticPrefsAndPreview("${nextStyle.label}: ${nextStyle.cadenceCue}") {
+            it.copy(selectedPlayStyle = nextStyle)
+        }
         scope.launch {
-            val nextStyle = currentPrefs.selectedPlayStyle.next()
             FfMusicPreferencesStore.setPlayStyleAndClaw(
                 applicationContext,
                 nextStyle,
@@ -639,35 +748,46 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                 tuningLevel = currentPrefs.matchTuningLevel,
                 playStyleOverride = nextStyle
             )
-            statusMessage = "${nextStyle.label}: ${nextStyle.cadenceCue}"
-            publishStateAndRefreshUi(includeNotification = false)
         }
     }
 
     override fun onSelectTargetMovement(movement: FfTargetMovement) {
+        applyOptimisticPrefsAndPreview("Target: ${movement.shortLabel}") {
+            it.copy(targetMovement = movement)
+        }
         scope.launch {
             FfMusicPreferencesStore.setTargetMovement(applicationContext, movement)
         }
     }
 
     override fun onAdjustMatchTuning(deltaStep: Int) {
+        val predicted = (currentPrefs.matchTuningLevel + deltaStep).coerceIn(-6, 6)
+        applyOptimisticPrefsAndPreview(if (deltaStep > 0) "Chest Fix ($predicted)" else "Over Fix ($predicted)") {
+            it.copy(matchTuningLevel = predicted)
+        }
         scope.launch {
             val newLevel = FfMusicPreferencesStore.adjustMatchTuningLevel(applicationContext, deltaStep)
+            currentPrefs = currentPrefs.copy(matchTuningLevel = newLevel)
             val updated = recalculateAndSaveProfileWithTuning(newLevel)
             statusMessage = if (deltaStep > 0) {
                 "Chest Fix: Gen ${updated.general} • RD ${updated.redDot}"
             } else {
                 "Over Fix: Gen ${updated.general} • RD ${updated.redDot}"
             }
+            floatingController?.markManualHudPreview(4_000L)
             publishStateAndRefreshUi(includeNotification = false)
         }
     }
 
     override fun onResetMatchTuning() {
+        applyOptimisticPrefsAndPreview("Match Tune Reset (0)") {
+            it.copy(matchTuningLevel = 0)
+        }
         scope.launch {
             FfMusicPreferencesStore.resetMatchTuningLevel(applicationContext)
             val updated = recalculateAndSaveProfileWithTuning(0)
             statusMessage = "Match Tune Reset (Gen ${updated.general})"
+            floatingController?.markManualHudPreview(4_000L)
             publishStateAndRefreshUi(includeNotification = false)
         }
     }
@@ -693,34 +813,56 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
     }
 
     override fun onToggleCooldownHud() {
+        val next = !currentPrefs.cooldownHudEnabled
+        applyOptimisticPrefsAndPreview(if (next) "Skill Timer ON" else "Skill Timer OFF") {
+            it.copy(cooldownHudEnabled = next)
+        }
         scope.launch {
-            FfMusicPreferencesStore.setCooldownHudEnabled(applicationContext, !currentPrefs.cooldownHudEnabled)
+            FfMusicPreferencesStore.setCooldownHudEnabled(applicationContext, next)
         }
     }
 
     override fun onDragArcPositionSaved(xFraction: Float, yFraction: Float) {
+        currentPrefs = currentPrefs.copy(
+            dragArcXFraction = xFraction.coerceIn(0.05f, 0.95f),
+            dragArcYFraction = yFraction.coerceIn(0.20f, 0.92f)
+        )
         scope.launch {
             FfMusicPreferencesStore.setDragArcPosition(applicationContext, xFraction, yFraction)
         }
     }
 
     override fun onAutoLocateFireButton() {
+        if (!currentPrefs.dragArcGuideEnabled) {
+            currentPrefs = currentPrefs.copy(dragArcGuideEnabled = true)
+            scope.launch { FfMusicPreferencesStore.setDragArcGuideEnabled(applicationContext, true) }
+        }
         if (!FfLiveVisionBus.state.value.isActive) {
-            statusMessage = "Turn on 👁 Live Vision first"
+            pendingManualSnapAfterVisionStart = true
+            statusMessage = "Allow Screen Capture to auto-find Fire Btn"
+            floatingController?.markManualHudPreview(4_000L)
             publishStateAndRefreshUi(includeNotification = false)
+            FfVisionConsentActivity.launch(applicationContext)
             return
         }
-        FfLiveVisionService.requestAutoLocateFireButton(applicationContext)
-        statusMessage = "Snapped Drag-Ring to Fire Btn"
+        statusMessage = "Scanning screen for Fire Button…"
+        isOverlayExpanded = false
+        floatingController?.collapseForCleanScan()
+        floatingController?.markManualHudPreview(4_000L)
         publishStateAndRefreshUi(includeNotification = false)
+        scope.launch {
+            delay(220L)
+            FfLiveVisionService.requestAutoLocateFireButton(applicationContext, manual = true)
+        }
     }
 
     override fun onToggleCombatCleanMode() {
+        val next = !currentPrefs.combatCleanMode
+        applyOptimisticPrefsAndPreview(if (next) "Clean Combat HUD ON" else "Full HUD Always") {
+            it.copy(combatCleanMode = next)
+        }
         scope.launch {
-            val next = !currentPrefs.combatCleanMode
             FfMusicPreferencesStore.setCombatCleanMode(applicationContext, next)
-            statusMessage = if (next) "Clean Combat HUD ON" else "Full HUD Always"
-            publishStateAndRefreshUi(includeNotification = false)
         }
     }
 
@@ -731,6 +873,9 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                 generalDelta = deltaStep,
                 markReportApplied = true
             )
+            currentPrefs = currentPrefs.copy(
+                savedSensitivityJson = FfSensitivityCalculator.serializeProfile(updated)
+            )
             FfLiveVisionBus.lastMatchReport.value?.let { rep ->
                 FfLiveVisionBus.emitMatchReport(
                     rep.copy(
@@ -738,11 +883,14 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                         currentRedDot = updated.redDot,
                         currentScope2x = updated.scope2x,
                         currentScope4x = updated.scope4x,
+                        currentSniperScope = updated.sniperScope,
+                        currentFreeLook = updated.freeLook,
                         applied = true
                     )
                 )
             }
-            statusMessage = "Updated Gen ${updated.general} • RD ${updated.redDot}"
+            statusMessage = "Confirmed Gen ${updated.general} • RD ${updated.redDot}"
+            floatingController?.markManualHudPreview(4_000L)
             publishStateAndRefreshUi(includeNotification = false)
         }
     }
@@ -852,6 +1000,8 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         isSessionActive = false
         isResolvingOnline = false
         hasAutoPromptedVisionThisSession = false
+        pendingManualSnapAfterVisionStart = false
+        previewHudUntilMs = 0L
         exoPlayer?.pause()
         exoPlayer?.stop()
         floatingController?.hide()
@@ -897,7 +1047,8 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             detectedPackage = FfMusicRuntimeBus.snapshot.value.detectedPackage,
             monitorServiceRunning = FfMusicRuntimeBus.snapshot.value.monitorServiceRunning,
             hasOverlayPermission = hasOverlay,
-            overlayAttachError = attachError
+            overlayAttachError = attachError,
+            previewHudUntilMs = previewHudUntilMs
         )
     }
 
@@ -1024,6 +1175,7 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
         const val ACTION_SHOW_ICON = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_SHOW_ICON"
         const val ACTION_STOP_FF_SESSION = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_STOP_FF_SESSION"
         const val ACTION_PLAY_ONLINE_CANDIDATE = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_PLAY_ONLINE_CANDIDATE"
+        const val ACTION_PREVIEW_HUD = "${BuildConfig.APPLICATION_ID}.ffmusic.ACTION_PREVIEW_HUD"
         const val EXTRA_TRACK_ID = "extra_ff_track_id"
         const val EXTRA_PREVIEW_OVERLAY_ONLY = "extra_ff_preview_overlay_only"
         const val EXTRA_ONLINE_TITLE = "extra_ff_online_title"
@@ -1048,14 +1200,35 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             context: Context,
             trackId: String? = null,
             previewOverlayOnly: Boolean = false
-        ) {
-            runCatching {
+        ): Boolean {
+            return runCatching {
                 val intent = Intent(context, FfMusicPlaybackService::class.java).apply {
                     action = ACTION_START_FF_MUSIC
                     trackId?.let { putExtra(EXTRA_TRACK_ID, it) }
                     putExtra(EXTRA_PREVIEW_OVERLAY_ONLY, previewOverlayOnly)
                 }
                 ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { err ->
+                FfMusicRuntimeBus.update {
+                    it.copy(statusMessage = "FF player start blocked: ${err.javaClass.simpleName}")
+                }
+                false
+            }
+        }
+
+        fun startPreviewHud(context: Context): Boolean {
+            return runCatching {
+                val intent = Intent(context, FfMusicPlaybackService::class.java).apply {
+                    action = ACTION_PREVIEW_HUD
+                }
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { err ->
+                FfMusicRuntimeBus.update {
+                    it.copy(statusMessage = "Overlay preview blocked: ${err.javaClass.simpleName}")
+                }
+                false
             }
         }
 
@@ -1063,8 +1236,8 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
             context: Context,
             candidate: FfOnlineCandidate,
             saveToDb: Boolean = false
-        ) {
-            runCatching {
+        ): Boolean {
+            return runCatching {
                 val intent = Intent(context, FfMusicPlaybackService::class.java).apply {
                     action = ACTION_PLAY_ONLINE_CANDIDATE
                     putExtra(EXTRA_ONLINE_TITLE, candidate.title)
@@ -1076,6 +1249,12 @@ class FfMusicPlaybackService : Service(), FfFloatingController.Callbacks {
                     putExtra(EXTRA_ONLINE_SAVE_TO_DB, saveToDb)
                 }
                 ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { err ->
+                FfMusicRuntimeBus.update {
+                    it.copy(statusMessage = "Online stream start blocked: ${err.javaClass.simpleName}")
+                }
+                false
             }
         }
 

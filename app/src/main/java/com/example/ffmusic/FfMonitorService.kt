@@ -81,8 +81,8 @@ class FfMonitorService : Service() {
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        startForegroundSafely()
-        FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = true) }
+        val started = startForegroundSafely()
+        FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = started) }
 
         scope.launch {
             runCatching { FfMusicPreferencesStore.ensureAutoProDefaultsIfNeeded(applicationContext) }
@@ -154,7 +154,12 @@ class FfMonitorService : Service() {
                             )
                         }
                         if (autoStartOnFfLaunch) {
-                            FfMusicPlaybackService.startMusic(applicationContext)
+                            val musicStarted = FfMusicPlaybackService.startMusic(applicationContext)
+                            if (!musicStarted) {
+                                FfMusicRuntimeBus.update {
+                                    it.copy(statusMessage = "Tap START MUSIC in notification (OS blocked background launch)")
+                                }
+                            }
                         }
                         showFreeFireDetectedNotification(event.packageName)
                     }
@@ -186,8 +191,8 @@ class FfMonitorService : Service() {
             }
             return START_NOT_STICKY
         }
-        startForegroundSafely()
-        FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = true) }
+        val started = startForegroundSafely()
+        FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = started) }
         return START_STICKY
     }
 
@@ -259,17 +264,17 @@ class FfMonitorService : Service() {
                 return@runCatching tracked
             }
 
-            // One-time bootstrap fallback ONLY before any UsageEvents transition has been observed
-            if (!sawAnyRelevantEvent && !stateMachine.isCurrentlyInFreeFire) {
+            // Bootstrap fallback whenever tracker has no active app and FF session hasn't latched yet
+            if (!stateMachine.isCurrentlyInFreeFire) {
                 val stats = usm.queryUsageStats(
                     UsageStatsManager.INTERVAL_DAILY,
-                    nowMs - 60_000L,
+                    nowMs - 90_000L,
                     nowMs
                 )
                 val recent = stats
                     ?.filter { !FfDetectionStateMachine.isIgnoredPackage(it.packageName, packageName) }
                     ?.maxByOrNull { it.lastTimeUsed }
-                if (recent != null && nowMs - recent.lastTimeUsed < 45_000L) {
+                if (recent != null && nowMs - recent.lastTimeUsed < 90_000L) {
                     return@runCatching recent.packageName
                 }
             }
@@ -277,7 +282,7 @@ class FfMonitorService : Service() {
         }.getOrNull()
     }
 
-    private fun startForegroundSafely() {
+    private fun startForegroundSafely(): Boolean {
         val openSettingsIntent = Intent(this, MainActivity::class.java).apply {
             putExtra(FfMusicRuntimeBus.EXTRA_OPEN_FF_MUSIC_SETTINGS, true)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -314,7 +319,7 @@ class FfMonitorService : Service() {
             .addAction(0, "Turn Off", disablePending)
             .build()
 
-        runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     FfMusicRuntimeBus.NOTIF_MONITOR_ID,
@@ -324,6 +329,15 @@ class FfMonitorService : Service() {
             } else {
                 startForeground(FfMusicRuntimeBus.NOTIF_MONITOR_ID, notification)
             }
+            true
+        }.getOrElse { err ->
+            FfMusicRuntimeBus.update {
+                it.copy(
+                    monitorServiceRunning = false,
+                    statusMessage = "Monitor foreground blocked: ${err.javaClass.simpleName}"
+                )
+            }
+            false
         }
     }
 
@@ -416,11 +430,20 @@ class FfMonitorService : Service() {
         private const val REQ_DETECT_TAP = 7205
         private const val REQ_RESTART_ALARM = 7206
 
-        fun startSafely(context: Context) {
-            if (!FfPermissionHelper.hasUsageStatsPermission(context)) return
-            runCatching {
+        fun startSafely(context: Context): Boolean {
+            if (!FfPermissionHelper.hasUsageStatsPermission(context)) return false
+            return runCatching {
                 val intent = Intent(context, FfMonitorService::class.java)
                 ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { err ->
+                FfMusicRuntimeBus.update {
+                    it.copy(
+                        monitorServiceRunning = false,
+                        statusMessage = "Auto-detector start blocked: ${err.javaClass.simpleName}"
+                    )
+                }
+                false
             }
         }
 

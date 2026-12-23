@@ -45,11 +45,19 @@ class FfVisionConsentActivity : ComponentActivity() {
     }
 
     companion object {
-        fun launch(context: Context) {
+        fun launch(context: Context): Boolean {
             val intent = Intent(context, FfVisionConsentActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
-            context.startActivity(intent)
+            return runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrElse { err ->
+                FfMusicRuntimeBus.update {
+                    it.copy(statusMessage = "Screen Vision prompt blocked in background (${err.javaClass.simpleName}) — open bubble or app to allow")
+                }
+                false
+            }
         }
     }
 }

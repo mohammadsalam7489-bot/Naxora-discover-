@@ -1563,7 +1563,8 @@ class FfMusicUnitTest {
                 sessionActive = true
             )
         )
-        assertFalse(
+        // Turning Cast (Vision) ON in landscape must keep overlays visible even in Lobby / Custom HUD
+        assertTrue(
             com.example.ffmusic.FfProHudOverlays.shouldShowCombatOverlays(
                 matchOnlyHud = true,
                 isLandscape = true,
@@ -1603,5 +1604,301 @@ class FfMusicUnitTest {
                 "com.aistudio.naxoraweb.znkmtp"
             )
         )
+    }
+
+    @Test
+    fun liveVisionCalibrationAndPreview_preventsFalseRadarHandlesRotationAndPreviewHud() {
+        // 1. Dynamic capture dimensions preserve orientation with even pixel bounds around 640px maxDim
+        val (pW, pH, pDpi) = com.example.ffmusic.FfLiveVisionService.computeCaptureDimensions(1080, 2400, 440)
+        assertTrue("Portrait capture must satisfy pH > pW", pH > pW)
+        assertEquals(0, pW % 2)
+        assertEquals(0, pH % 2)
+        assertEquals(440, pDpi)
+
+        val (lW, lH, _) = com.example.ffmusic.FfLiveVisionService.computeCaptureDimensions(2400, 1080, 440)
+        assertTrue("Landscape capture must satisfy lW > lH", lW > lH)
+        assertTrue("Landscape capture width must scale up >= 600px for crisp reticle/minimap", lW >= 600)
+        assertEquals(0, lW % 2)
+        assertEquals(0, lH % 2)
+
+        // 2. Package detector handles standard + regional Free Fire package variants
+        assertTrue(com.example.ffmusic.FfDetectionLogic.isFreeFirePackage("com.dts.freefiremax"))
+        assertTrue(com.example.ffmusic.FfDetectionLogic.isFreeFirePackage("com.dts.freefireth"))
+        assertTrue(com.example.ffmusic.FfDetectionLogic.isFreeFirePackage("com.dts.freefireindia"))
+        assertFalse(com.example.ffmusic.FfDetectionLogic.isFreeFirePackage("com.dts.othergame"))
+
+        // 3. Timed Overlay Self-Test preview shows overlays even in portrait & before Free Fire opens
+        assertTrue(
+            com.example.ffmusic.FfProHudOverlays.shouldShowCombatOverlays(
+                matchOnlyHud = true,
+                isLandscape = false,
+                visionActive = false,
+                visionInMatch = false,
+                freeFireDetected = false,
+                sessionActive = false,
+                previewActive = true
+            )
+        )
+
+        // 4. Tightened minimap radar rejects Frost Castle warm reddish-brown roof tiles while detecting pure crimson pings
+        val mw = 80
+        val mh = 80
+        val snowTileBg = 0xFFD0D8E0.toInt()
+        val warmBrownRoof = 0xFFC45C38.toInt()
+        val frostCastleMap = IntArray(mw * mh) { snowTileBg }
+        for (y in 20..50) {
+            for (x in 8..22) {
+                frostCastleMap[y * mw + x] = warmBrownRoof
+            }
+        }
+        val frostRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = frostCastleMap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertEquals("Warm brown roofs must NOT trigger radar alert", com.example.ffmusic.FfRadarAlert.NONE, frostRadar.alert)
+
+        // 5. Tightened center reticle ignores peripheral red outfit/prop at 18% off-center on 160x100 ROI
+        val rw = 160
+        val rh = 100
+        val neutralBg = 0xFF424C56.toInt()
+        val brightRed = 0xFFE62020.toInt()
+        val peripheralRedFrame = IntArray(rw * rh) { neutralBg }
+        for (y in 10..28) {
+            for (x in 126..146) {
+                peripheralRedFrame[y * rw + x] = brightRed // >18% off center right
+            }
+        }
+        val outerScan = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeCenterRoi(
+            argbPixels = peripheralRedFrame,
+            width = rw,
+            height = rh,
+            previousLuma = null,
+            baselineRedRatio = 0f,
+            ignoreInnerRedDot = true
+        )
+        assertFalse("Peripheral red prop outside inner reticle must NOT lock enemy", outerScan.enemyLocked)
+
+        // 6. Translucent CS BUY cart with crisp stroke (~11% fill density) passes analyzeBuyPhaseHud
+        val bW = 40
+        val bH = 36
+        val csFreezeBg = 0xFF3E4B58.toInt()
+        val crispWhite = 0xFFF2F5F8.toInt()
+        val csBuyCrop = IntArray(bW * bH) { csFreezeBg }
+        for (y in 8..26) {
+            for (x in 8..30 step 3) {
+                csBuyCrop[y * bW + x] = crispWhite
+            }
+        }
+        assertTrue(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeBuyPhaseHud(csBuyCrop, bW, bH))
+    }
+
+    @Test
+    fun smartAutoAssist_flankMotionAndScopeInDetectors() {
+        // 1. Default preferences turn Smart Auto-Assist features ON automatically
+        val defaults = com.example.ffmusic.FfPreferencesState()
+        assertTrue(defaults.hapticLockEnabled)
+        assertTrue(defaults.autoAdaptiveTuning)
+        assertTrue(defaults.sixthSenseFlankEnabled)
+
+        // 2. Sixth-Sense Flank Detector: primes on frame 1, detects Left & Right flanks when camera steady, rejects camera pan
+        val fw = 120
+        val fh = 32
+        val stillGray = 0xFF5A6470.toInt()
+        val flashWhite = 0xFFE6EDF5.toInt()
+        val baseBand = IntArray(fw * fh) { stillGray }
+        val primeRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeFlankMotion(baseBand, fw, fh, null)
+        assertEquals(com.example.ffmusic.FfRadarAlert.NONE, primeRes.flankAlert)
+
+        // Localized Left flank movement with steady center -> LEFT
+        val leftBand = baseBand.copyOf()
+        for (y in 4 until fh - 4) {
+            for (x in 8..22) {
+                leftBand[y * fw + x] = flashWhite
+            }
+        }
+        val leftRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeFlankMotion(leftBand, fw, fh, primeRes.nextBandLuma)
+        assertEquals(com.example.ffmusic.FfRadarAlert.LEFT, leftRes.flankAlert)
+
+        // Localized Right flank movement with steady center -> RIGHT
+        val rightBand = baseBand.copyOf()
+        for (y in 4 until fh - 4) {
+            for (x in 96..110) {
+                rightBand[y * fw + x] = flashWhite
+            }
+        }
+        val rightRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeFlankMotion(rightBand, fw, fh, primeRes.nextBandLuma)
+        assertEquals(com.example.ffmusic.FfRadarAlert.RIGHT, rightRes.flankAlert)
+
+        // Camera pan (entire band including center moves) -> NONE
+        val panBand = IntArray(fw * fh) { flashWhite }
+        val panRes = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeFlankMotion(panBand, fw, fh, primeRes.nextBandLuma)
+        assertEquals(com.example.ffmusic.FfRadarAlert.NONE, panRes.flankAlert)
+
+        // 3. ADS Scope-In Detector: rejects hip-fire open scene, detects Sniper vignette & 2x/4x reticle cross-axes
+        val sw = 80
+        val sh = 60
+        val openFrame = IntArray(sw * sh) { 0xFF708090.toInt() }
+        assertFalse(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeScopeInState(openFrame, sw, sh))
+
+        // Sniper dark outer vignette corners with bright center bore -> true
+        val sniperVignette = IntArray(sw * sh) { 0xFF14181E.toInt() }
+        val cx = sw / 2
+        val cy = sh / 2
+        for (y in (cy - 14)..(cy + 14)) {
+            for (x in (cx - 18)..(cx + 18)) {
+                sniperVignette[y * sw + x] = 0xFF98AAB8.toInt()
+            }
+        }
+        assertTrue(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeScopeInState(sniperVignette, sw, sh))
+
+        // Crisp 2x/4x dark cross-axis reticle lines -> true
+        val scopedCross = openFrame.copyOf()
+        val darkReticle = 0xFF181C22.toInt()
+        for (x in 8 until sw - 8) {
+            scopedCross[cy * sw + x] = darkReticle
+        }
+        for (y in 6 until sh - 6) {
+            scopedCross[y * sw + cx] = darkReticle
+        }
+        assertTrue(com.example.ffmusic.FfLiveVisionAnalyzer.analyzeScopeInState(scopedCross, sw, sh))
+    }
+
+    @Test
+    fun castOverlayResponseAndSnap_verifiesBusTranslucentSnapAndCleanRadar() {
+        // 1. Live fire-snap feedback bus emits event and clears on reset
+        com.example.ffmusic.FfLiveVisionBus.reset()
+        assertEquals(null, com.example.ffmusic.FfLiveVisionBus.fireSnapEvent.value)
+        com.example.ffmusic.FfLiveVisionBus.emitFireSnapFeedback("Fire Ring snapped (52%)!")
+        assertEquals("Fire Ring snapped (52%)!", com.example.ffmusic.FfLiveVisionBus.fireSnapEvent.value?.second)
+        com.example.ffmusic.FfLiveVisionBus.reset()
+        assertEquals(null, com.example.ffmusic.FfLiveVisionBus.fireSnapEvent.value)
+
+        // 2. Translucent custom-HUD fire button (~RGB 168) is detected by relaxed snap thresholds
+        val fcW = 60
+        val fcH = 60
+        val darkArena = 0xFF1A222C.toInt()
+        val translucentBtn = 0xFFA8B0B8.toInt()
+        val fireCrop = IntArray(fcW * fcH) { darkArena }
+        val targetCx = 35
+        val targetCy = 32
+        val ringR = 11
+        for (y in 0 until fcH) {
+            for (x in 0 until fcW) {
+                val d = kotlin.math.hypot((x - targetCx).toDouble(), (y - targetCy).toDouble())
+                if (d in (ringR - 1.5)..(ringR + 1.5) || d <= 3.5) {
+                    fireCrop[y * fcW + x] = translucentBtn
+                }
+            }
+        }
+        val fireBtn = com.example.ffmusic.FfLiveVisionAnalyzer.autoLocateFireButtonNormalized(
+            argbPixels = fireCrop,
+            cropW = fcW,
+            cropH = fcH,
+            cropStartXFrac = 0.68f,
+            cropStartYFrac = 0.50f,
+            cropWFrac = 0.30f,
+            cropHFrac = 0.44f
+        )
+        assertTrue("Translucent custom HUD fire button must be detected", fireBtn.found)
+
+        // 3. Small 10-pixel crimson speck on 80x80 CS minimap must NOT trigger false radar ping
+        val mw = 80
+        val mh = 80
+        val csMapBg = 0xFF3E4A56.toInt()
+        val crimsonSpec = 0xFFDC2626.toInt()
+        val csMap = IntArray(mw * mh) { csMapBg }
+        for (y in 20..21) {
+            for (x in 10..14) {
+                csMap[y * mw + x] = crimsonSpec // 10 pixels < minRedCount(13)
+            }
+        }
+        val quietRadar = com.example.ffmusic.FfLiveVisionAnalyzer.analyzeMinimapRadar(
+            argbPixels = csMap,
+            width = mw,
+            height = mh,
+            baselineRedRatio = 0f
+        )
+        assertEquals("Tiny CS UI specks must not trigger false radar ping", com.example.ffmusic.FfRadarAlert.NONE, quietRadar.alert)
+    }
+
+    @Test
+    fun fullMatchReport_calculatesAllSixSlidersOvershootSoftenAndRecalculatesBallistics() {
+        val metrics = com.example.ffmusic.FfHardwareMetrics(
+            refreshRateHz = 120f,
+            densityDpi = 440,
+            xdpi = 420f,
+            ydpi = 420f,
+            widthPx = 2400,
+            heightPx = 1080,
+            diagonalInches = 6.7f,
+            smallestWidthDp = 392,
+            totalRamGb = 8.0f,
+            availRamGb = 4.2f,
+            cpuCores = 8,
+            touchSlopPx = 24,
+            tier = com.example.ffmusic.FfHardwareTier.PRO_120HZ
+        )
+        val baseProfile = com.example.ffmusic.FfSensitivityCalculator.calculateProfile(
+            metrics = metrics,
+            swipes = emptyList(),
+            playStyle = com.example.ffmusic.FfPlayStyle.SMG_RUSH,
+            clawMode = com.example.ffmusic.FfClawMode.TWO_THUMB
+        )
+
+        // 1. Chest-heavy match -> positive boost across ALL 6 sliders + high confidence
+        val chestReport = com.example.ffmusic.FfMatchReportAdvisor.buildReport(
+            nowMs = 1_700_000_000_000L,
+            matchDurationSec = 95,
+            headHits = 1,
+            bodyHits = 5,
+            fightsCount = 4,
+            radarAlertsCount = 3,
+            primaryWeaponLabel = "SMG",
+            currentProfile = baseProfile
+        )
+        assertEquals(8, chestReport.recommendedDelta)
+        assertEquals(baseProfile.general + 8, chestReport.suggestedGeneral)
+        assertTrue(chestReport.suggestedSniperScope > baseProfile.sniperScope)
+        assertTrue(chestReport.suggestedFreeLook > baseProfile.freeLook)
+        assertTrue(chestReport.confidencePct >= 85)
+
+        // 2. Recoil-overshoot match -> negative delta recommendation
+        val overshootReport = com.example.ffmusic.FfMatchReportAdvisor.buildReport(
+            nowMs = 1_700_000_010_000L,
+            matchDurationSec = 70,
+            headHits = 0,
+            bodyHits = 0,
+            fightsCount = 3,
+            radarAlertsCount = 1,
+            primaryWeaponLabel = "AR",
+            currentProfile = baseProfile,
+            recoilOvershoots = 4
+        )
+        assertEquals(-5, overshootReport.recommendedDelta)
+        assertTrue(overshootReport.suggestedGeneral < baseProfile.general)
+
+        // 3. Serialization round-trip + Clipboard formatting + full Drag-Arc ballistics recalculation
+        val roundTrip = com.example.ffmusic.FfMatchReportAdvisor.deserializeReport(
+            com.example.ffmusic.FfMatchReportAdvisor.serializeReport(chestReport)
+        )
+        assertEquals(chestReport.suggestedSniperScope, roundTrip?.suggestedSniperScope)
+        assertEquals(chestReport.suggestedFreeLook, roundTrip?.suggestedFreeLook)
+        assertEquals(chestReport.confidencePct, roundTrip?.confidencePct)
+
+        val clipText = com.example.ffmusic.FfMatchReportAdvisor.formatReportForClipboard(chestReport)
+        assertTrue(clipText.contains("Sniper(AWM)="))
+        assertTrue(clipText.contains("Free Look="))
+
+        val applied = com.example.ffmusic.FfMatchReportAdvisor.applyDeltaToProfile(
+            profile = baseProfile,
+            generalDelta = chestReport.recommendedDelta,
+            metrics = metrics,
+            activeRange = com.example.ffmusic.FfEngagementRange.CLOSE_10M
+        )
+        assertEquals(baseProfile.general + 8, applied.general)
+        assertTrue(applied.closeDragMm < baseProfile.closeDragMm)
+        assertTrue(applied.pitchDegPerMm > baseProfile.pitchDegPerMm)
     }
 }

@@ -61,6 +61,11 @@ object FfMusicPreferencesStore {
     private val KEY_COOLDOWN_HUD_ENABLED = booleanPreferencesKey("ff_cooldown_hud_enabled")
     private val KEY_COOLDOWN_PRESET_SEC = intPreferencesKey("ff_cooldown_preset_sec")
     private val KEY_COMBAT_CLEAN_MODE = booleanPreferencesKey("ff_combat_clean_mode")
+    private val KEY_HAPTIC_LOCK_ENABLED = booleanPreferencesKey("ff_haptic_lock_enabled")
+    private val KEY_AUTO_ADAPTIVE_TUNING = booleanPreferencesKey("ff_auto_adaptive_tuning")
+    private val KEY_SIXTH_SENSE_FLANK = booleanPreferencesKey("ff_sixth_sense_flank")
+    private val KEY_AUTO_FIRE_ALIGN_DONE = booleanPreferencesKey("ff_auto_fire_align_done")
+    private val KEY_PRO_DEFAULTS_V3 = booleanPreferencesKey("ff_pro_defaults_v3")
     private val KEY_SENSITIVITY_JSON = stringPreferencesKey("ff_sensitivity_json")
     private val KEY_LAST_MATCH_REPORT_JSON = stringPreferencesKey("ff_last_match_report_json")
 
@@ -84,6 +89,12 @@ object FfMusicPreferencesStore {
                 prefs[KEY_MATCH_ONLY_HUD] = true
                 prefs[KEY_AUTO_VISION_ON_FF] = true
                 prefs[KEY_PRO_DEFAULTS_V2] = true
+            }
+            if (prefs[KEY_PRO_DEFAULTS_V3] != true) {
+                prefs[KEY_HAPTIC_LOCK_ENABLED] = true
+                prefs[KEY_AUTO_ADAPTIVE_TUNING] = true
+                prefs[KEY_SIXTH_SENSE_FLANK] = true
+                prefs[KEY_PRO_DEFAULTS_V3] = true
             }
         }
     }
@@ -309,6 +320,30 @@ object FfMusicPreferencesStore {
         }
     }
 
+    suspend fun setHapticLockEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_HAPTIC_LOCK_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAutoAdaptiveTuning(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_AUTO_ADAPTIVE_TUNING] = enabled
+        }
+    }
+
+    suspend fun setSixthSenseFlankEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_SIXTH_SENSE_FLANK] = enabled
+        }
+    }
+
+    suspend fun setAutoFireAlignDone(context: Context, done: Boolean) {
+        context.applicationContext.ffMusicDataStore.edit { prefs ->
+            prefs[KEY_AUTO_FIRE_ALIGN_DONE] = done
+        }
+    }
+
     suspend fun saveLastMatchReport(context: Context, report: FfMatchReport) {
         context.applicationContext.ffMusicDataStore.edit { prefs ->
             prefs[KEY_LAST_MATCH_REPORT_JSON] = FfMatchReportAdvisor.serializeReport(report)
@@ -334,7 +369,12 @@ object FfMusicPreferencesStore {
                     matchTuningLevel = currentState.matchTuningLevel,
                     customFireButtonPct = currentState.customFireButtonPct
                 )
-            val nextProfile = FfMatchReportAdvisor.applyDeltaToProfile(baseProfile, generalDelta)
+            val nextProfile = FfMatchReportAdvisor.applyDeltaToProfile(
+                profile = baseProfile,
+                generalDelta = generalDelta,
+                metrics = metrics,
+                activeRange = currentState.activeRange
+            )
             prefs[KEY_SENSITIVITY_JSON] = FfSensitivityCalculator.serializeProfile(nextProfile)
             if (markReportApplied) {
                 FfMatchReportAdvisor.deserializeReport(prefs[KEY_LAST_MATCH_REPORT_JSON])?.let { rep ->
@@ -343,6 +383,8 @@ object FfMusicPreferencesStore {
                         currentRedDot = nextProfile.redDot,
                         currentScope2x = nextProfile.scope2x,
                         currentScope4x = nextProfile.scope4x,
+                        currentSniperScope = nextProfile.sniperScope,
+                        currentFreeLook = nextProfile.freeLook,
                         applied = true
                     )
                     prefs[KEY_LAST_MATCH_REPORT_JSON] = FfMatchReportAdvisor.serializeReport(updatedRep)
@@ -369,6 +411,7 @@ object FfMusicPreferencesStore {
             prefs[KEY_DRAG_ARC_Y] = yFraction.coerceIn(0.20f, 0.92f)
             prefs[KEY_CUSTOM_FIRE_BTN_PCT] = pctSize.coerceIn(36, 72)
             prefs[KEY_DRAG_ARC_UNLOCKED] = false
+            prefs[KEY_AUTO_FIRE_ALIGN_DONE] = true
         }
     }
 
@@ -471,6 +514,10 @@ object FfMusicPreferencesStore {
         cooldownHudEnabled = this[KEY_COOLDOWN_HUD_ENABLED] ?: true,
         cooldownPresetSec = (this[KEY_COOLDOWN_PRESET_SEC] ?: 45).coerceIn(10, 120),
         combatCleanMode = this[KEY_COMBAT_CLEAN_MODE] ?: true,
+        hapticLockEnabled = this[KEY_HAPTIC_LOCK_ENABLED] ?: true,
+        autoAdaptiveTuning = this[KEY_AUTO_ADAPTIVE_TUNING] ?: true,
+        sixthSenseFlankEnabled = this[KEY_SIXTH_SENSE_FLANK] ?: true,
+        autoFireAlignDone = this[KEY_AUTO_FIRE_ALIGN_DONE] ?: false,
         savedSensitivityJson = this[KEY_SENSITIVITY_JSON].orEmpty(),
         lastMatchReportJson = this[KEY_LAST_MATCH_REPORT_JSON].orEmpty()
     )

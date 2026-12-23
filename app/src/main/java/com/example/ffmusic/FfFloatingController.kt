@@ -116,6 +116,7 @@ class FfFloatingController(
     private var rangeCycleBtn: TextView? = null
     private var dirCycleBtn: TextView? = null
     private var matchTunerRow: LinearLayout? = null
+    private var tuneAdjustRow: LinearLayout? = null
     private var liveVisionBtn: TextView? = null
     private var chestFixBtn: TextView? = null
     private var overFixBtn: TextView? = null
@@ -150,7 +151,8 @@ class FfFloatingController(
         currentPrefs = prefs
         currentSnapshot = snapshot
 
-        proHudOverlays.showOrUpdate(prefs)
+        val previewActive = snapshot.previewHudUntilMs > System.currentTimeMillis()
+        proHudOverlays.showOrUpdate(prefs, previewActive = previewActive)
 
         if (prefs.isIconHidden || !FfPermissionHelper.hasOverlayPermission(context)) {
             hideBubbleAndPanelOnly()
@@ -172,6 +174,16 @@ class FfFloatingController(
     }
 
     fun getOverlayError(): String? = lastOverlayAttachError ?: proHudOverlays.lastAttachError
+
+    fun markManualHudPreview(durationMs: Long = 4_000L) {
+        proHudOverlays.triggerManualHudPreview(durationMs)
+    }
+
+    fun collapseForCleanScan() {
+        if (isExpanded) {
+            toggleExpanded(false)
+        }
+    }
 
     fun hide() {
         proHudOverlays.hideAll()
@@ -360,11 +372,11 @@ class FfFloatingController(
         screenW: Int,
         screenH: Int
     ): LinearLayout {
-        val panelW = dp(248).coerceAtMost((screenW * 0.78f).roundToInt())
+        val panelW = dp(268).coerceAtMost((screenW * 0.84f).roundToInt())
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(11), dp(8), dp(11), dp(8))
             elevation = dp(14).toFloat()
         }
 
@@ -449,10 +461,10 @@ class FfFloatingController(
         val infoRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(6))
+            setPadding(0, dp(5), 0, dp(4))
         }
         val art = ImageView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
                 marginEnd = dp(9)
             }
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -474,7 +486,7 @@ class FfFloatingController(
         val tView = TextView(context).apply {
             text = "FF Gaming Playlist"
             setTextColor(Color.WHITE)
-            textSize = 12.5f
+            textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -482,7 +494,7 @@ class FfFloatingController(
         val aView = TextView(context).apply {
             text = "Tap play or link audio"
             setTextColor(Color.parseColor("#A8B3CE"))
-            textSize = 10.5f
+            textSize = 10f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -510,7 +522,7 @@ class FfFloatingController(
             setTextColor(Color.parseColor("#7D8AA8"))
             textSize = 9.5f
             gravity = Gravity.END
-            setPadding(0, dp(2), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(3))
         }
         timeText = tm
         card.addView(tm)
@@ -519,16 +531,16 @@ class FfFloatingController(
         val transport = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(6))
+            setPadding(0, dp(1), 0, dp(4))
         }
-        val prevBtn = makeControlButton("⏮", "Previous Song", dp(40), Color.parseColor("#162038"), Color.WHITE) {
+        val prevBtn = makeControlButton("⏮", "Previous Song", dp(36), Color.parseColor("#162038"), Color.WHITE) {
             callbacks.onPrevious()
         }
-        val playBtn = makeControlButton("▶", "Play or Pause", dp(46), Color.parseColor(hexStr(prefs.iconAccent.colorHex)), Color.BLACK) {
+        val playBtn = makeControlButton("▶", "Play or Pause", dp(42), Color.parseColor(hexStr(prefs.iconAccent.colorHex)), Color.BLACK) {
             callbacks.onTogglePlayPause()
         }
         playPauseBtn = playBtn
-        val nextBtn = makeControlButton("⏭", "Next Song", dp(40), Color.parseColor("#162038"), Color.WHITE) {
+        val nextBtn = makeControlButton("⏭", "Next Song", dp(36), Color.parseColor("#162038"), Color.WHITE) {
             callbacks.onNext()
         }
         transport.addView(prevBtn)
@@ -638,45 +650,54 @@ class FfFloatingController(
         subRow.addView(lockBtn)
         card.addView(subRow)
 
-        // Real-time Live Vision + Match Shot-Outcome Auto-Tuner
+        // Row A: Live Vision, Auto-Find Fire Btn, Clean Combat Mode (always accessible)
         val tunerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(1))
+        }
+        val visionBtn = makeHudChipButton("👁 Live", "Toggle Live Enemy Aim Vision") {
+            callbacks.onToggleLiveVision()
+        }
+        val snapBtn = makeHudChipButton("🎯 Snap Fire", "Auto-Find Fire Button on Screen") {
+            callbacks.onAutoLocateFireButton()
+        }
+        val cleanBtn = makeHudChipButton("✨ Clean", "Fade extra HUD pills during fights") {
+            callbacks.onToggleCombatCleanMode()
+        }
+        liveVisionBtn = visionBtn
+        snapFireBtn = snapBtn
+        cleanModeBtn = cleanBtn
+        matchTunerRow = tunerRow
+        tunerRow.addView(visionBtn)
+        tunerRow.addView(snapBtn)
+        tunerRow.addView(cleanBtn)
+        card.addView(tunerRow)
+
+        // Row B: Match Shot-Outcome Auto-Tuner (shown when Drag-Arc Guide is enabled)
+        val adjustRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(4), 0, dp(1))
             visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
         }
-        val visionBtn = makeHudChipButton("👁 Live", "Toggle Live Enemy Aim Vision") {
-            callbacks.onToggleLiveVision()
-        }
-        val snapBtn = makeHudChipButton("🎯Snap", "Auto-Find Fire Button on Screen") {
-            callbacks.onAutoLocateFireButton()
-        }
-        val cleanBtn = makeHudChipButton("✨Clean", "Fade extra HUD pills during fights") {
-            callbacks.onToggleCombatCleanMode()
-        }
-        val cFixBtn = makeHudChipButton("Chest+", "Boost Sensitivity and Drag Arc if shots hit chest") {
+        val cFixBtn = makeHudChipButton("Chest +", "Boost Sensitivity and Drag Arc if shots hit chest") {
             callbacks.onAdjustMatchTuning(+1)
         }
-        val oFixBtn = makeHudChipButton("Over-", "Soften Sensitivity and Drag Arc if shots go above head") {
+        val oFixBtn = makeHudChipButton("Over −", "Soften Sensitivity and Drag Arc if shots go above head") {
             callbacks.onAdjustMatchTuning(-1)
         }
         val tStatBtn = makeHudChipButton("↺ 0", "Reset Match Sensitivity Tuning") {
             callbacks.onResetMatchTuning()
         }
-        liveVisionBtn = visionBtn
-        snapFireBtn = snapBtn
-        cleanModeBtn = cleanBtn
         chestFixBtn = cFixBtn
         overFixBtn = oFixBtn
         tuneStatusBtn = tStatBtn
-        matchTunerRow = tunerRow
-        tunerRow.addView(visionBtn)
-        tunerRow.addView(snapBtn)
-        tunerRow.addView(cleanBtn)
-        tunerRow.addView(cFixBtn)
-        tunerRow.addView(oFixBtn)
-        tunerRow.addView(tStatBtn)
-        card.addView(tunerRow)
+        tuneAdjustRow = adjustRow
+        adjustRow.addView(cFixBtn)
+        adjustRow.addView(oFixBtn)
+        adjustRow.addView(tStatBtn)
+        card.addView(adjustRow)
 
         return card
     }
@@ -971,18 +992,18 @@ class FfFloatingController(
         val root = rootContainer ?: return
         val (screenW, screenH) = readFullscreenBounds()
         val iconPx = dp(prefs.iconSize.sizeDp)
-        val approxW = if (isExpanded) dp(248).coerceAtMost((screenW * 0.78f).roundToInt()) else iconPx
+        val approxW = if (isExpanded) dp(268).coerceAtMost((screenW * 0.84f).roundToInt()) else iconPx
         val approxH = when {
             !isExpanded -> iconPx
-            isSearchOpen -> dp(388).coerceAtMost((screenH * 0.85f).roundToInt())
-            isGuideOpen -> (if (prefs.dragArcGuideEnabled) dp(402) else dp(346)).coerceAtMost((screenH * 0.88f).roundToInt())
-            prefs.dragArcGuideEnabled -> dp(308)
-            else -> dp(252)
+            isSearchOpen -> dp(420).coerceAtMost((screenH * 0.88f).roundToInt())
+            isGuideOpen -> (if (prefs.dragArcGuideEnabled) dp(428) else dp(360)).coerceAtMost((screenH * 0.88f).roundToInt())
+            prefs.dragArcGuideEnabled -> dp(312).coerceAtMost((screenH - dp(24)).coerceAtLeast(dp(220)))
+            else -> dp(246)
         }
         params.x = (prefs.iconPosXFraction * (screenW - iconPx)).roundToInt()
             .coerceIn(0, (screenW - approxW).coerceAtLeast(0))
         params.y = (prefs.iconPosYFraction * (screenH - iconPx)).roundToInt()
-            .coerceIn(dp(16), (screenH - approxH - dp(16)).coerceAtLeast(dp(16)))
+            .coerceIn(dp(12), (screenH - approxH - dp(12)).coerceAtLeast(dp(12)))
         runCatching { windowManager.updateViewLayout(root, params) }
     }
 
@@ -990,16 +1011,16 @@ class FfFloatingController(
         val params = layoutParams ?: return
         val root = rootContainer ?: return
         val (screenW, screenH) = readFullscreenBounds()
-        val approxW = if (isExpanded) dp(248).coerceAtMost((screenW * 0.78f).roundToInt()) else dp(currentPrefs.iconSize.sizeDp)
+        val approxW = if (isExpanded) dp(268).coerceAtMost((screenW * 0.84f).roundToInt()) else dp(currentPrefs.iconSize.sizeDp)
         val approxH = when {
             !isExpanded -> dp(currentPrefs.iconSize.sizeDp)
-            isSearchOpen -> dp(388).coerceAtMost((screenH * 0.85f).roundToInt())
-            isGuideOpen -> (if (currentPrefs.dragArcGuideEnabled) dp(402) else dp(346)).coerceAtMost((screenH * 0.88f).roundToInt())
-            currentPrefs.dragArcGuideEnabled -> dp(308)
-            else -> dp(252)
+            isSearchOpen -> dp(420).coerceAtMost((screenH * 0.88f).roundToInt())
+            isGuideOpen -> (if (currentPrefs.dragArcGuideEnabled) dp(428) else dp(360)).coerceAtMost((screenH * 0.88f).roundToInt())
+            currentPrefs.dragArcGuideEnabled -> dp(312).coerceAtMost((screenH - dp(24)).coerceAtLeast(dp(220)))
+            else -> dp(246)
         }
         params.x = params.x.coerceIn(0, (screenW - approxW).coerceAtLeast(0))
-        params.y = params.y.coerceIn(dp(16), (screenH - approxH - dp(16)).coerceAtLeast(dp(16)))
+        params.y = params.y.coerceIn(dp(12), (screenH - approxH - dp(12)).coerceAtLeast(dp(12)))
         runCatching { windowManager.updateViewLayout(root, params) }
     }
 
@@ -1119,7 +1140,8 @@ class FfFloatingController(
             text = if (prefs.dragArcUnlocked) "🔒 Lock" else "✥ Move"
             styleHudChip(this, prefs.dragArcUnlocked, Color.parseColor("#FBBF24"))
         }
-        matchTunerRow?.visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
+        matchTunerRow?.visibility = View.VISIBLE
+        tuneAdjustRow?.visibility = if (prefs.dragArcGuideEnabled) View.VISIBLE else View.GONE
         val isVisionOn = visionNow.isActive
         liveVisionBtn?.apply {
             text = when {
@@ -1276,14 +1298,14 @@ class FfFloatingController(
     private fun makeHudChipButton(label: String, cd: String, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 9.0f
+            textSize = 9.5f
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
             contentDescription = cd
-            minHeight = dp(26)
-            setPadding(dp(4), dp(3), dp(4), dp(3))
+            minHeight = dp(30)
+            setPadding(dp(5), dp(4), dp(5), dp(4))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(3)
             }
