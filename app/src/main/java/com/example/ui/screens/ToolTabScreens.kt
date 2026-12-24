@@ -15,16 +15,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,11 +58,11 @@ enum class AppNavTab(
         selectedIcon = Icons.Rounded.Explore,
         unselectedIcon = Icons.Outlined.Explore
     ),
-    FF_MUSIC(
-        route = "tab_ff_music",
-        label = "FF Music",
-        selectedIcon = Icons.Rounded.SportsEsports,
-        unselectedIcon = Icons.Outlined.SportsEsports
+    CAST_SENS(
+        route = "tab_cast_sens",
+        label = "Cast Sens",
+        selectedIcon = Icons.Rounded.Cast,
+        unselectedIcon = Icons.Outlined.Cast
     ),
     SCAN_LINK(
         route = "tab_scan_link",

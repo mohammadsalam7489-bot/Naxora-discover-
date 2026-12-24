@@ -86,9 +86,9 @@ class AppUpdateCheckerTest {
     }
 
     @Test
-    fun `navigation tabs include Discover, FF Music, Scan Link, and Image Size cleanly`() {
+    fun `navigation tabs include Discover, Cast Sens, Scan Link, and Image Size cleanly`() {
         val labels = com.example.ui.screens.AppNavTab.entries.map { it.label }
-        assertEquals(listOf("Discover", "FF Music", "Scan Link", "Image Size"), labels)
+        assertEquals(listOf("Discover", "Cast Sens", "Scan Link", "Image Size"), labels)
         assertFalse(com.example.data.local.CatalogSeedData.popularTasks.contains("Scan SMS or Web Link"))
         assertFalse(com.example.data.local.CatalogSeedData.popularTasks.contains("Resize Photo & PDF to KB"))
     }

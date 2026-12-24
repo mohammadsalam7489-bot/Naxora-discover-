@@ -6,83 +6,305 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class FfRadarAlert(val arrow: String, val label: String) {
-    NONE("•", "CLEAR"),
-    FRONT("⬆", "FRONT"),
-    LEFT("⬅", "LEFT"),
-    RIGHT("➡", "RIGHT"),
-    BACK("⬇", "BACK")
-}
-
 enum class FfWeaponSlot(val shortLabel: String) {
     UNKNOWN("HUD"),
-    SLOT_1_PRIMARY("GUN"),
-    SLOT_2_SECONDARY("CQC"),
+    SLOT_1_PRIMARY("AR/SG"),
+    SLOT_2_SECONDARY("SMG"),
     SLOT_3_MELEE("FIST")
 }
 
 enum class FfWeaponClass(
     val shortLabel: String,
-    val badgeIcon: String,
     val suggestedStyle: FfPlayStyle
 ) {
-    UNKNOWN("HUD", "🔫", FfPlayStyle.ALL_ROUNDER),
-    SHOTGUN_ONETAP("1-TAP", "💥", FfPlayStyle.ONE_TAP),
-    SMG_RUSH("SMG", "⚡", FfPlayStyle.SMG_RUSH),
-    AR_RIFLE("AR", "🎯", FfPlayStyle.AR_SPRAY),
-    SNIPER_MR("AWM", "🔭", FfPlayStyle.SNIPER),
-    MELEE_FIST("FIST", "✊", FfPlayStyle.ONE_TAP)
+    UNKNOWN("HUD", FfPlayStyle.ALL_ROUNDER),
+    SHOTGUN_ONETAP("1-TAP", FfPlayStyle.ONE_TAP),
+    SMG_RUSH("SMG", FfPlayStyle.SMG_RUSH),
+    AR_RIFLE("AR", FfPlayStyle.AR_SPRAY),
+    SNIPER_MR("AWM", FfPlayStyle.SNIPER),
+    MELEE_FIST("FIST", FfPlayStyle.ONE_TAP)
 }
 
-enum class FfHitFeedback(val label: String) {
-    NONE(""),
-    HEADSHOT_CONFIRMED("HEAD LOCK!"),
-    BODY_CHEST_HIT("BODY HIT • DRAG ↑")
+enum class FfHitFeedback {
+    NONE,
+    HEADSHOT_CONFIRMED,
+    BODY_CHEST_HIT
 }
 
-enum class FfRecoilCoachState(val label: String) {
-    READY(""),
-    BURST_FIRING("BURST"),
-    RESET_NOW("↻ RESET RECOIL"),
-    SWAP_GLOO("⚡ GLOO / SWAP")
+enum class FfSessionMode(val label: String) {
+    STANDBY("Standby"),
+    MATCH("Match"),
+    TRAINING("Training")
 }
 
 /**
- * Real-time live screen vision telemetry emitted by [FfLiveVisionService]
- * when the user grants Android MediaProjection permission.
+ * Passive, 100% Fair-Play Cast state published by [FfLiveVisionService]
+ * while guiding the user through the 5 Calibration Missions.
  */
 data class FfLiveVisionState(
     val isActive: Boolean = false,
     val inMatch: Boolean = false,
-    val enemyLocked: Boolean = false,
-    val suggestedMovement: FfTargetMovement = FfTargetMovement.CENTER_STILL,
-    val detectedRange: FfEngagementRange = FfEngagementRange.MID_35M,
-    val estimatedMeters: Int? = null,
-    val radarAlert: FfRadarAlert = FfRadarAlert.NONE,
-    val combatActive: Boolean = false,
-    val activeWeaponSlot: FfWeaponSlot = FfWeaponSlot.UNKNOWN,
-    val weaponClass: FfWeaponClass = FfWeaponClass.UNKNOWN,
-    val hitFeedback: FfHitFeedback = FfHitFeedback.NONE,
-    val recoilState: FfRecoilCoachState = FfRecoilCoachState.READY,
-    val damageDirection: FfRadarAlert = FfRadarAlert.NONE,
-    val hpFraction: Float = 1.0f,
-    val lowHpAlert: Boolean = false,
     val inBuyPhase: Boolean = false,
-    val matchHeadHits: Int = 0,
-    val matchBodyHits: Int = 0,
-    val liveTuningHint: String? = null,
-    val flankAlert: FfRadarAlert = FfRadarAlert.NONE,
-    val isScopedIn: Boolean = false,
-    val autoTuningAppliedStep: Int = 0,
-    val autoFireAligned: Boolean = false,
+    val sessionMode: FfSessionMode = FfSessionMode.STANDBY,
+    val currentMission: FfCalibrationMission = FfCalibrationMission.M1_CAMERA_PAN,
+    val currentMissionProgress: Int = 0,
+    val currentMissionTarget: Int = FfCalibrationMission.M1_CAMERA_PAN.targetUnits,
+    val completedMissionsCount: Int = 0,
+    val skippedMissionsCount: Int = 0,
+    val hudHealthLabel: String = "Checking HUD…",
     val matchElapsedSec: Int = 0,
-    val combatElapsedSec: Int = 0,
-    val confidence: Float = 0f,
-    val qtePrompt: String = "STANDBY",
-    val redCrosshairScore: Float = 0f,
-    val cxBias: Float = 0f,
+    val headHits: Int = 0,
+    val bodyHits: Int = 0,
+    val activeWeaponClass: FfWeaponClass = FfWeaponClass.UNKNOWN,
+    val isScopedIn: Boolean = false,
+    val avgMatchFps: Int = 60,
+    val cameraPanPaceLabel: String = "Balanced",
+    val overallProgressPct: Int = 0,
+    val statusNote: String = "Enter Free Fire Training Ground to start Mission 1",
     val lastUpdatedMs: Long = 0L
 )
+
+/**
+ * Pure JVM-testable 5-Mission State Machine tracking per-mission gameplay events
+ * honestly: skipping a mission NEVER inflates `completedMissionsCount` (measured count).
+ */
+class FfMissionTracker {
+    var currentMission: FfCalibrationMission = FfCalibrationMission.M1_CAMERA_PAN
+        private set
+    var completedMissionsCount: Int = 0
+        private set
+    var skippedMissionsCount: Int = 0
+        private set
+
+    var currentStepProgress: Int = 0
+        private set
+
+    private var panScoreSum = 0f
+    private var panSamples = 0
+    private var m2Shots = 0
+    private var m2HeadHits = 0
+    private var m2BodyHits = 0
+    private var m2ShortTaps = 0
+    private var m2LongSprays = 0
+    private var m2OneTapFrames = 0
+    private var m2SmgFrames = 0
+    private var m3Bursts = 0
+    private var m3HeadHits = 0
+    private var m3BodyHits = 0
+    private var m3Overruns = 0
+    private var m4Bursts = 0
+    private var m4HeadHits = 0
+    private var m4BodyHits = 0
+    private var m4Overruns = 0
+    private var m5Shots = 0
+    private var m5QuickScopes = 0
+    private var m5PanSum = 0f
+    private var m5PanSamples = 0
+    private var lastShotEventMs = 0L
+    private var lastHitEventMs = 0L
+
+    fun reset() {
+        currentMission = FfCalibrationMission.M1_CAMERA_PAN
+        completedMissionsCount = 0
+        skippedMissionsCount = 0
+        currentStepProgress = 0
+        panScoreSum = 0f
+        panSamples = 0
+        m2Shots = 0
+        m2HeadHits = 0
+        m2BodyHits = 0
+        m2ShortTaps = 0
+        m2LongSprays = 0
+        m2OneTapFrames = 0
+        m2SmgFrames = 0
+        m3Bursts = 0
+        m3HeadHits = 0
+        m3BodyHits = 0
+        m3Overruns = 0
+        m4Bursts = 0
+        m4HeadHits = 0
+        m4BodyHits = 0
+        m4Overruns = 0
+        m5Shots = 0
+        m5QuickScopes = 0
+        m5PanSum = 0f
+        m5PanSamples = 0
+        lastShotEventMs = 0L
+        lastHitEventMs = 0L
+    }
+
+    /**
+     * Advances the active mission strictly when genuine matching frame telemetry is observed.
+     * Returns `true` when all 5 missions have been traversed (`currentMission == COMPLETED`).
+     */
+    fun recordFrame(
+        nowMs: Long,
+        inActiveGameplay: Boolean,
+        isTurning: Boolean,
+        panScore: Float,
+        isScopedIn: Boolean,
+        weaponClass: FfWeaponClass,
+        shotFiredNow: Boolean,
+        shotDurationMs: Long,
+        recoilOverrunNow: Boolean,
+        hitFeedback: FfHitFeedback
+    ): Boolean {
+        if (!inActiveGameplay || currentMission == FfCalibrationMission.COMPLETED) return false
+
+        val canCountShot = shotFiredNow && (nowMs - lastShotEventMs >= 450L)
+        if (canCountShot) lastShotEventMs = nowMs
+
+        val canCountHit = hitFeedback != FfHitFeedback.NONE && (nowMs - lastHitEventMs >= 500L)
+        if (canCountHit) lastHitEventMs = nowMs
+
+        when (currentMission) {
+            FfCalibrationMission.M1_CAMERA_PAN -> {
+                if (isTurning) {
+                    panScoreSum += panScore
+                    panSamples++
+                    currentStepProgress = panSamples
+                    if (currentStepProgress >= currentMission.targetUnits) {
+                        advanceToNextMission(wasMeasured = true)
+                    }
+                }
+            }
+            FfCalibrationMission.M2_CLOSE_HIPFIRE -> {
+                if (weaponClass == FfWeaponClass.SHOTGUN_ONETAP) m2OneTapFrames++
+                if (weaponClass == FfWeaponClass.SMG_RUSH) m2SmgFrames++
+                if (!isScopedIn) {
+                    if (canCountShot) {
+                        m2Shots++
+                        if (shotDurationMs in 1L..270L) m2ShortTaps++ else m2LongSprays++
+                        currentStepProgress++
+                    }
+                    if (canCountHit) {
+                        if (hitFeedback == FfHitFeedback.HEADSHOT_CONFIRMED) m2HeadHits++ else m2BodyHits++
+                        if (!canCountShot) currentStepProgress++
+                    }
+                    if (currentStepProgress >= currentMission.targetUnits) {
+                        advanceToNextMission(wasMeasured = true)
+                    }
+                }
+            }
+            FfCalibrationMission.M3_SCOPE_2X -> {
+                if (isScopedIn) {
+                    if (canCountShot) {
+                        m3Bursts++
+                        currentStepProgress++
+                    }
+                    if (recoilOverrunNow) m3Overruns++
+                    if (canCountHit) {
+                        if (hitFeedback == FfHitFeedback.HEADSHOT_CONFIRMED) m3HeadHits++ else m3BodyHits++
+                        if (!canCountShot) currentStepProgress++
+                    }
+                    if (currentStepProgress >= currentMission.targetUnits) {
+                        advanceToNextMission(wasMeasured = true)
+                    }
+                }
+            }
+            FfCalibrationMission.M4_SCOPE_4X -> {
+                if (isScopedIn) {
+                    if (canCountShot) {
+                        m4Bursts++
+                        currentStepProgress++
+                    }
+                    if (recoilOverrunNow) m4Overruns++
+                    if (canCountHit) {
+                        if (hitFeedback == FfHitFeedback.HEADSHOT_CONFIRMED) m4HeadHits++ else m4BodyHits++
+                        if (!canCountShot) currentStepProgress++
+                    }
+                    if (currentStepProgress >= currentMission.targetUnits) {
+                        advanceToNextMission(wasMeasured = true)
+                    }
+                }
+            }
+            FfCalibrationMission.M5_AWM_VERIFY -> {
+                if (isTurning) {
+                    m5PanSum += panScore
+                    m5PanSamples++
+                }
+                if (isScopedIn && canCountShot) {
+                    m5Shots++
+                    m5QuickScopes++
+                    currentStepProgress++
+                } else if (canCountShot || canCountHit) {
+                    m5Shots++
+                    currentStepProgress++
+                }
+                if (currentStepProgress >= currentMission.targetUnits) {
+                    advanceToNextMission(wasMeasured = true)
+                }
+            }
+            FfCalibrationMission.COMPLETED -> Unit
+        }
+        return currentMission == FfCalibrationMission.COMPLETED
+    }
+
+    /**
+     * Manual skip fallback if custom button layout prevents automatic counting.
+     * STRICTLY marks this step as SKIPPED (never increments `completedMissionsCount`).
+     */
+    fun forceCompleteCurrentMission(): Boolean {
+        if (currentMission == FfCalibrationMission.COMPLETED) return true
+        advanceToNextMission(wasMeasured = false)
+        return currentMission == FfCalibrationMission.COMPLETED
+    }
+
+    private fun advanceToNextMission(wasMeasured: Boolean) {
+        if (wasMeasured) {
+            completedMissionsCount = (completedMissionsCount + 1).coerceAtMost(5)
+        } else {
+            skippedMissionsCount = (skippedMissionsCount + 1).coerceAtMost(5)
+        }
+        currentMission = currentMission.next()
+        currentStepProgress = 0
+    }
+
+    fun overallProgressPct(): Int {
+        if (currentMission == FfCalibrationMission.COMPLETED) return 100
+        val traversed = (completedMissionsCount + skippedMissionsCount).coerceAtMost(5)
+        val stepFrac = (currentStepProgress.toFloat() / currentMission.targetUnits.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        return (((traversed + stepFrac) / 5f) * 100f).roundToInt().coerceIn(0, 99)
+    }
+
+    fun buildTelemetrySnapshot(
+        durationSec: Int,
+        sessionModeLabel: String,
+        avgMatchFps: Int,
+        fpsDropPct: Int,
+        primaryWeaponLabel: String,
+        hudHealthNote: String = "HUD OK"
+    ): FfMissionTelemetry = FfMissionTelemetry(
+        durationSec = durationSec.coerceAtLeast(1),
+        sessionModeLabel = sessionModeLabel,
+        completedMissions = completedMissionsCount,
+        skippedMissions = skippedMissionsCount,
+        hudHealthNote = hudHealthNote,
+        m1AvgPanScore = if (panSamples > 0) (panScoreSum / panSamples).coerceIn(0.10f, 0.90f) else 0.35f,
+        m1TurnSamples = panSamples,
+        m2Shots = m2Shots,
+        m2HeadHits = m2HeadHits,
+        m2BodyHits = m2BodyHits,
+        m2ShortTaps = m2ShortTaps,
+        m2LongSprays = m2LongSprays,
+        m2OneTapFrames = m2OneTapFrames,
+        m2SmgFrames = m2SmgFrames,
+        m3Bursts = m3Bursts,
+        m3HeadHits = m3HeadHits,
+        m3BodyHits = m3BodyHits,
+        m3RecoilOverruns = m3Overruns,
+        m4Bursts = m4Bursts,
+        m4HeadHits = m4HeadHits,
+        m4BodyHits = m4BodyHits,
+        m4RecoilOverruns = m4Overruns,
+        m5Shots = m5Shots,
+        m5QuickScopes = m5QuickScopes,
+        m5PanAvgScore = if (m5PanSamples > 0) (m5PanSum / m5PanSamples).coerceIn(0.10f, 0.90f) else 0.35f,
+        avgMatchFps = avgMatchFps,
+        fpsDropPct = fpsDropPct,
+        primaryWeaponLabel = primaryWeaponLabel
+    )
+}
 
 object FfLiveVisionBus {
     private val _state = MutableStateFlow(FfLiveVisionState())
@@ -90,9 +312,6 @@ object FfLiveVisionBus {
 
     private val _lastMatchReport = MutableStateFlow<FfMatchReport?>(null)
     val lastMatchReport: StateFlow<FfMatchReport?> = _lastMatchReport.asStateFlow()
-
-    private val _fireSnapEvent = MutableStateFlow<Pair<Long, String>?>(null)
-    val fireSnapEvent: StateFlow<Pair<Long, String>?> = _fireSnapEvent.asStateFlow()
 
     @Volatile
     var consentDeclinedThisSession: Boolean = false
@@ -109,59 +328,27 @@ object FfLiveVisionBus {
         _lastMatchReport.value = null
     }
 
-    fun emitFireSnapFeedback(message: String) {
-        _fireSnapEvent.value = System.currentTimeMillis() to message
-    }
-
     fun reset() {
         _state.value = FfLiveVisionState()
-        _fireSnapEvent.value = null
     }
 }
 
-/**
- * Pure-Kotlin real-time visual analyzer for:
- * 1) In-Match vs Lobby & CS Buy-Phase verification (bottom-center HP bar + fill %, BUY cart & minimap arrow)
- * 2) Active Held Weapon classification from top-right equipped box (1-TAP / SMG / AR / FIST + ammo-flux firing)
- * 3) Center pure-crimson aim-reticle lock, Left/Right drift, 360° Damage-Arc & Head/Body hit-number flash
- * 4) Circular top-left minimap gunshot radar alerts (⬅/⬆/➡/⬇)
- * 5) Bottom-right circular Fire Button auto-locator
- *
- * Strictly Fair-Play visual analysis: inspects downscaled pixels from Android MediaProjection
- * without touching game memory, files, or touch injection.
- */
 object FfLiveVisionAnalyzer {
 
-    data class AnalysisResult(
-        val enemyLocked: Boolean,
-        val suggestedMovement: FfTargetMovement,
+    data class CenterRoiResult(
+        val enemyPresent: Boolean,
         val detectedRange: FfEngagementRange,
         val estimatedMeters: Int?,
-        val confidence: Float,
-        val redRatio: Float,
-        val cxBias: Float,
+        val hitFeedback: FfHitFeedback,
+        val damageFlashActive: Boolean,
         val nextLuma: ByteArray,
-        val nextBaselineRedRatio: Float,
-        val hitFeedback: FfHitFeedback = FfHitFeedback.NONE,
-        val damageDirection: FfRadarAlert = FfRadarAlert.NONE
-    )
-
-    data class MinimapRadarResult(
-        val alert: FfRadarAlert,
-        val dangerRatio: Float,
-        val nextBaselineRedRatio: Float,
-        val hasMinimapStructure: Boolean = false
+        val nextBaselineRedRatio: Float
     )
 
     data class WeaponBarAnalysisResult(
         val activeSlot: FfWeaponSlot,
         val hasWeaponHud: Boolean,
-        val weaponClass: FfWeaponClass = when (activeSlot) {
-            FfWeaponSlot.SLOT_1_PRIMARY -> FfWeaponClass.AR_RIFLE
-            FfWeaponSlot.SLOT_2_SECONDARY -> FfWeaponClass.SMG_RUSH
-            FfWeaponSlot.SLOT_3_MELEE -> FfWeaponClass.MELEE_FIST
-            FfWeaponSlot.UNKNOWN -> FfWeaponClass.UNKNOWN
-        },
+        val weaponClass: FfWeaponClass,
         val ammoChanged: Boolean = false,
         val nextAmmoMask: ByteArray = ByteArray(0)
     )
@@ -171,18 +358,14 @@ object FfLiveVisionAnalyzer {
         val hpFraction: Float
     )
 
-    data class FireButtonDetectionResult(
-        val found: Boolean,
-        val xFraction: Float,
-        val yFraction: Float,
-        val recommendedSizePct: Int
+    data class MinimapStructureResult(
+        val hasMinimapStructure: Boolean,
+        val isTrainingCornerShape: Boolean = false
     )
 
-    data class FlankMotionResult(
-        val flankAlert: FfRadarAlert,
-        val leftMotionRatio: Float,
-        val rightMotionRatio: Float,
-        val centerMotionRatio: Float,
+    data class CameraPanResult(
+        val panMotionScore: Float,
+        val isCameraTurning: Boolean,
         val nextBandLuma: ByteArray
     )
 
@@ -191,18 +374,15 @@ object FfLiveVisionAnalyzer {
         width: Int,
         height: Int,
         previousLuma: ByteArray?,
-        baselineRedRatio: Float,
-        ignoreInnerRedDot: Boolean
-    ): AnalysisResult {
+        baselineRedRatio: Float
+    ): CenterRoiResult {
         if (width <= 8 || height <= 8 || argbPixels.size < width * height) {
-            return AnalysisResult(
-                enemyLocked = false,
-                suggestedMovement = FfTargetMovement.CENTER_STILL,
+            return CenterRoiResult(
+                enemyPresent = false,
                 detectedRange = FfEngagementRange.MID_35M,
                 estimatedMeters = null,
-                confidence = 0f,
-                redRatio = 0f,
-                cxBias = 0f,
+                hitFeedback = FfHitFeedback.NONE,
+                damageFlashActive = false,
                 nextLuma = previousLuma ?: ByteArray(0),
                 nextBaselineRedRatio = baselineRedRatio
             )
@@ -220,33 +400,20 @@ object FfLiveVisionAnalyzer {
 
         var reticleRedCount = 0
         var reticleTotal = 0
-
-        var leftWeight = 0f
-        var centerWeight = 0f
-        var rightWeight = 0f
-
         var redMinY = height
         var redMaxY = -1
         var redClusterHits = 0
+        var outerDmgHits = 0
 
-        // 360° perimeter red damage-indicator counters (outer edges of center crop)
-        var dmgLeft = 0
-        var dmgRight = 0
-        var dmgFront = 0
-        var dmgBack = 0
         val outerX = width * 0.30f
         val outerY = height * 0.30f
 
-        // Upper hit-number popup zone strictly above aim reticle so red crosshair lock never mimics headshot digits
         var headNumberHits = 0
         var bodyWhiteEdgeHits = 0
         var bodyWhiteRawCount = 0
         val hitMinY = (cy - (height * 0.42f).roundToInt()).coerceAtLeast(1)
         val hitMaxY = (cy - (height * 0.13f).roundToInt()).coerceAtLeast(hitMinY)
         val hitHalfW = (width * 0.28f).roundToInt().coerceAtLeast(4)
-
-        val leftBoundary = width * 0.40f
-        val rightBoundary = width * 0.60f
 
         for (y in 0 until height) {
             val rowOffset = y * width
@@ -265,53 +432,37 @@ object FfLiveVisionAnalyzer {
 
                 val dx = x - cx
                 val dy = y - cy
-
-                // Exclude player's own character/backpack/fiery wings in bottom-left quadrant below crosshair
                 val isSelfCharacterZone = dx < selfExclusionX && dy > selfExclusionY
-                val inSelfCrosshairDot = ignoreInnerRedDot && (dx * dx + dy * dy <= 6)
 
-                // Strictly pure crimson red (rejects fiery orange wings, yellow/gold BOOYAH & CS banners)
                 val isCrimsonAimRed = !isSelfCharacterZone &&
-                    !inSelfCrosshairDot &&
                     r >= 180 &&
                     g <= 98 &&
                     b <= 98 &&
                     (r - g) >= 88 &&
                     (r - b) >= 88
 
-                if (inReticleY && abs(dx) <= reticleHalfW && !isSelfCharacterZone && !inSelfCrosshairDot) {
+                if (inReticleY && abs(dx) <= reticleHalfW && !isSelfCharacterZone) {
                     reticleTotal++
-                    if (isCrimsonAimRed) {
-                        reticleRedCount++
-                    }
+                    if (isCrimsonAimRed) reticleRedCount++
                 }
 
-                if (isCrimsonAimRed && !isSelfCharacterZone) {
+                if (isCrimsonAimRed) {
                     redClusterHits++
                     if (y < redMinY) redMinY = y
                     if (y > redMaxY) redMaxY = y
                 }
 
-                // 360° off-screen damage crescent check along outer ring (intense bright crimson)
                 if (!isSelfCharacterZone && (abs(dx) >= outerX || abs(dy) >= outerY)) {
                     val isIntenseDamageRed = r >= 205 && g <= 75 && b <= 75 && (r - g) >= 120 && (r - b) >= 120
-                    if (isIntenseDamageRed) {
-                        if (abs(dx) >= abs(dy)) {
-                            if (dx < 0) dmgLeft++ else dmgRight++
-                        } else {
-                            if (dy < 0) dmgFront++ else dmgBack++
-                        }
-                    }
+                    if (isIntenseDamageRed) outerDmgHits++
                 }
 
-                // Crisp hit-damage popup detector above center crosshair
-                if (inHitY && abs(dx) <= hitHalfW && !inSelfCrosshairDot) {
+                if (inHitY && abs(dx) <= hitHalfW) {
                     val isBrightHeadNum = r >= 218 && g <= 68 && b <= 68 && (r - g) >= 132 && (r - b) >= 132
                     if (isBrightHeadNum) {
                         headNumberHits++
                     } else if (r >= 234 && g >= 234 && b >= 234) {
                         bodyWhiteRawCount++
-                        // Check left/top neighbor contrast so flat white walls/clouds are NEVER counted as body hits
                         val leftPx = if (x > 0) argbPixels[idx - 1] else px
                         val lr = (leftPx ushr 16) and 0xFF
                         val lg = (leftPx ushr 8) and 0xFF
@@ -323,100 +474,47 @@ object FfLiveVisionAnalyzer {
                         }
                     }
                 }
-
-                // Target directional bias only from upper/center combat corridor, strictly excluding own wings/character
-                if (!isSelfCharacterZone && !inSelfCrosshairDot && abs(dx) <= (width * 0.28f) && dy <= (height * 0.16f)) {
-                    val motionScore = if (hasPrev && isCrimsonAimRed) {
-                        val prev = previousLuma[idx].toInt() and 0xFF
-                        val diff = abs(luma - prev)
-                        if (diff > 18) 1.5f else 0f
-                    } else {
-                        0f
-                    }
-                    val pixelEnergy = motionScore + if (isCrimsonAimRed) 3.0f else 0f
-                    if (pixelEnergy > 0f) {
-                        when {
-                            x < leftBoundary -> leftWeight += pixelEnergy
-                            x > rightBoundary -> rightWeight += pixelEnergy
-                            else -> centerWeight += pixelEnergy
-                        }
-                    }
-                }
             }
         }
 
         val reticleRedRatio = if (reticleTotal > 0) reticleRedCount.toFloat() / reticleTotal.toFloat() else 0f
         val deltaRed = (reticleRedRatio - baselineRedRatio).coerceAtLeast(0f)
         val minReticleHits = if (width < 80) 5 else 6
-        val enemyLocked = reticleRedCount >= minReticleHits && (deltaRed >= 0.032f || reticleRedRatio >= 0.055f)
+        val enemyPresent = reticleRedCount >= minReticleHits && (deltaRed >= 0.032f || reticleRedRatio >= 0.055f)
 
-        val nextBaseline = if (enemyLocked) {
+        val nextBaseline = if (enemyPresent) {
             baselineRedRatio
         } else {
             ((baselineRedRatio * 0.90f) + (reticleRedRatio * 0.10f)).coerceIn(0f, 0.20f)
         }
 
-        val totalEnergy = leftWeight + centerWeight + rightWeight
-        val cxBias = if (totalEnergy >= 9f) {
-            ((rightWeight - leftWeight) / totalEnergy).coerceIn(-1f, 1f)
-        } else {
-            0f
-        }
-
-        val movement = when {
-            cxBias <= -0.18f -> FfTargetMovement.LEFT_RUN
-            cxBias >= 0.18f -> FfTargetMovement.RIGHT_RUN
-            else -> FfTargetMovement.CENTER_STILL
-        }
-
         val crimsonSpanPx = if (redMaxY >= redMinY) (redMaxY - redMinY + 1) else 0
-        val (detectedRange, estimatedMeters) = if (enemyLocked && crimsonSpanPx >= 4 && redClusterHits >= 12) {
+        val (detectedRange, estimatedMeters) = if (enemyPresent && crimsonSpanPx >= 4 && redClusterHits >= 12) {
             val spanRatio = (crimsonSpanPx.toFloat() / height.toFloat()).coerceIn(0.08f, 0.85f)
             estimateDistanceFromSpanRatio(spanRatio)
         } else {
             FfEngagementRange.MID_35M to null
         }
 
-        val maxDmg = maxOf(dmgLeft, dmgRight, dmgFront, dmgBack)
-        val damageDirection = when {
-            maxDmg < 6 -> FfRadarAlert.NONE
-            maxDmg == dmgLeft -> FfRadarAlert.LEFT
-            maxDmg == dmgRight -> FfRadarAlert.RIGHT
-            maxDmg == dmgBack -> FfRadarAlert.BACK
-            else -> FfRadarAlert.FRONT
-        }
-
         val hitZoneArea = ((hitMaxY - hitMinY + 1) * (hitHalfW * 2 + 1)).coerceAtLeast(1)
         val bodyWhiteRatio = bodyWhiteRawCount.toFloat() / hitZoneArea.toFloat()
         val hitFeedback = when {
-            enemyLocked && headNumberHits >= 5 -> FfHitFeedback.HEADSHOT_CONFIRMED
-            enemyLocked && bodyWhiteEdgeHits >= 4 && bodyWhiteRatio <= 0.35f -> FfHitFeedback.BODY_CHEST_HIT
+            enemyPresent && headNumberHits >= 5 -> FfHitFeedback.HEADSHOT_CONFIRMED
+            enemyPresent && bodyWhiteEdgeHits >= 4 && bodyWhiteRatio <= 0.35f -> FfHitFeedback.BODY_CHEST_HIT
             else -> FfHitFeedback.NONE
         }
 
-        val redConfidence = (deltaRed / 0.085f).coerceIn(0f, 1f)
-        val clusterConfidence = (redClusterHits / 35f).coerceIn(0f, 1f)
-        val confidence = ((redConfidence * 0.72f) + (clusterConfidence * 0.28f)).coerceIn(0f, 1f)
-
-        return AnalysisResult(
-            enemyLocked = enemyLocked,
-            suggestedMovement = movement,
+        return CenterRoiResult(
+            enemyPresent = enemyPresent,
             detectedRange = detectedRange,
             estimatedMeters = estimatedMeters,
-            confidence = confidence,
-            redRatio = reticleRedRatio,
-            cxBias = cxBias,
-            nextLuma = nextLuma,
-            nextBaselineRedRatio = nextBaseline,
             hitFeedback = hitFeedback,
-            damageDirection = damageDirection
+            damageFlashActive = outerDmgHits >= 6,
+            nextLuma = nextLuma,
+            nextBaselineRedRatio = nextBaseline
         )
     }
 
-    /**
-     * Maps visual crimson target cluster vertical span ratio inside the center combat crop to
-     * approximate Free Fire engagement distance using pinhole stadia geometry.
-     */
     fun estimateDistanceFromSpanRatio(spanRatio: Float): Pair<FfEngagementRange, Int> {
         val clamped = spanRatio.coerceIn(0.06f, 0.88f)
         val approxMeters = (6.8f / clamped).roundToInt().coerceIn(9, 95)
@@ -428,9 +526,60 @@ object FfLiveVisionAnalyzer {
         return bracket to approxMeters
     }
 
-    /**
-     * Detects Free Fire's horizontal bottom-center HP bar (`HP 200/200`) and estimates remaining HP fill.
-     */
+    fun analyzeCameraPanSpeed(
+        argbPixels: IntArray,
+        width: Int,
+        height: Int,
+        previousBandLuma: ByteArray?
+    ): CameraPanResult {
+        if (width < 48 || height < 12 || argbPixels.size < width * height) {
+            return CameraPanResult(0f, false, previousBandLuma ?: ByteArray(0))
+        }
+        val nextLuma = ByteArray(width * height)
+        val hasPrev = previousBandLuma != null && previousBandLuma.size == width * height
+
+        val selfCutY = (height * 0.56f).roundToInt()
+        val selfCutX = (width * 0.42f).roundToInt()
+        var sampledCount = 0
+        var diffSum = 0L
+        var movingPixels = 0
+
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val idx = rowOffset + x
+                val px = argbPixels[idx]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val luma = ((r + (g shl 1) + b) ushr 2).coerceIn(0, 255)
+                nextLuma[idx] = luma.toByte()
+
+                if (!hasPrev) continue
+                if (y >= selfCutY && x <= selfCutX) continue
+
+                val diff = abs(luma - (previousBandLuma!![idx].toInt() and 0xFF))
+                sampledCount++
+                diffSum += diff
+                if (diff >= 18) movingPixels++
+            }
+        }
+
+        if (!hasPrev || sampledCount == 0) {
+            return CameraPanResult(0f, false, nextLuma)
+        }
+
+        val meanDelta = diffSum.toFloat() / sampledCount.toFloat()
+        val moveRatio = movingPixels.toFloat() / sampledCount.toFloat()
+        val panScore = ((meanDelta / 34f) * 0.55f + (moveRatio / 0.55f) * 0.45f).coerceIn(0f, 1f)
+        val isTurning = moveRatio >= 0.14f && meanDelta >= 6.5f
+        return CameraPanResult(
+            panMotionScore = panScore,
+            isCameraTurning = isTurning,
+            nextBandLuma = nextLuma
+        )
+    }
+
     fun analyzeBottomHpBarStatus(
         argbPixels: IntArray,
         width: Int,
@@ -452,9 +601,7 @@ object FfLiveVisionAnalyzer {
                 val b = px and 0xFF
                 val isWhiteBar = r >= 200 && g >= 200 && b >= 200
                 val isGreenBar = g >= 180 && (g - r) >= 24 && (g - b) >= 20
-                if (isWhiteBar || isGreenBar) {
-                    brightCols++
-                }
+                if (isWhiteBar || isGreenBar) brightCols++
             }
             val ratio = brightCols.toFloat() / width.toFloat()
             rowRatios[y] = ratio
@@ -463,23 +610,12 @@ object FfLiveVisionAnalyzer {
         }
         val sortedRatios = rowRatios.copyOf().apply { sort() }
         val medianRowRatio = sortedRatios[height / 2]
-        // Allows crisp horizontal HP bar even over bright Training Ground asphalt/lane markings
         val hasBar = maxRowRatio >= 0.22f &&
             (minRowRatio <= 0.24f || (maxRowRatio - medianRowRatio) >= 0.14f)
         val hpFraction = if (hasBar) (maxRowRatio / 0.56f).coerceIn(0.08f, 1.0f) else 1.0f
         return HpBarStatus(hasHpBar = hasBar, hpFraction = hpFraction)
     }
 
-    fun analyzeBottomHpBar(
-        argbPixels: IntArray,
-        width: Int,
-        height: Int
-    ): Boolean = analyzeBottomHpBarStatus(argbPixels, width, height).hasHpBar
-
-    /**
-     * Inspects Clash Squad BUY cart / freeze-wall zone (`x: 56%..67% W, y: 47%..65% H`).
-     * Requires crisp ring/cart contrast (rejects solid bright white smoke/sky).
-     */
     fun analyzeBuyPhaseHud(
         argbPixels: IntArray,
         width: Int,
@@ -507,11 +643,47 @@ object FfLiveVisionAnalyzer {
         return brightRatio in 0.08f..0.48f && edgeTransitions >= width
     }
 
-    /**
-     * Inspects Free Fire's TOP-RIGHT active equipped weapon banner (`x: 80%..99% W, y: 2%..13% H`):
-     * - Classifies FIST/Melee vs 1-TAP Shotgun vs SMG vs AR Rifle
-     * - Tracks live ammo-digit pixel flux so Recoil Coach detects real bursts
-     */
+    fun analyzeMinimapStructure(
+        argbPixels: IntArray,
+        width: Int,
+        height: Int
+    ): MinimapStructureResult {
+        if (width < 12 || height < 12 || argbPixels.size < width * height) {
+            return MinimapStructureResult(false, false)
+        }
+        val cx = width / 2f
+        val cy = height / 2f
+        val selfArrowR2 = (minOf(width, height) * 0.38f).let { it * it }
+        var centerSelfMarkerHits = 0
+        var topRightCornerTextOrBoxHits = 0
+
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val dx = x - cx
+                val dy = y - cy
+                val d2 = dx * dx + dy * dy
+                val px = argbPixels[rowOffset + x]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+
+                val isCyanSelf = b >= 145 && (b - r) >= 22 && g >= 105
+                val isYellowSelf = r >= 190 && g >= 145 && b <= 90
+                if (d2 <= selfArrowR2 && (isCyanSelf || isYellowSelf)) {
+                    centerSelfMarkerHits++
+                }
+                if (y < height * 0.28f && x > width * 0.72f && r >= 200 && g >= 200 && b >= 200) {
+                    topRightCornerTextOrBoxHits++
+                }
+            }
+        }
+        return MinimapStructureResult(
+            hasMinimapStructure = centerSelfMarkerHits >= 2,
+            isTrainingCornerShape = centerSelfMarkerHits >= 2 && topRightCornerTextOrBoxHits >= 3
+        )
+    }
+
     fun analyzeTopActiveWeapon(
         argbPixels: IntArray,
         width: Int,
@@ -611,406 +783,6 @@ object FfLiveVisionAnalyzer {
         )
     }
 
-    /**
-     * Locates Free Fire's circular white Fire Button inside a bottom-right screen crop
-     * (`cropX0..cropX0+width`, `cropY0..cropY0+height` mapped back to normalized `0..1` screen coordinates).
-     */
-    fun autoLocateFireButtonNormalized(
-        argbPixels: IntArray,
-        cropW: Int,
-        cropH: Int,
-        cropStartXFrac: Float,
-        cropStartYFrac: Float,
-        cropWFrac: Float,
-        cropHFrac: Float
-    ): FireButtonDetectionResult {
-        if (cropW < 24 || cropH < 24 || argbPixels.size < cropW * cropH) {
-            return FireButtonDetectionResult(false, 0.84f, 0.74f, 50)
-        }
-        val binary = BooleanArray(cropW * cropH)
-        for (i in 0 until cropW * cropH) {
-            val px = argbPixels[i]
-            val r = (px ushr 16) and 0xFF
-            val g = (px ushr 8) and 0xFF
-            val b = px and 0xFF
-            binary[i] = r >= 152 && g >= 152 && b >= 152
-        }
-
-        // Slide a ring+core template to find the circular bullet button center
-        val step = 2
-        val minR = (minOf(cropW, cropH) * 0.14f).roundToInt().coerceAtLeast(5)
-        val maxR = (minOf(cropW, cropH) * 0.28f).roundToInt().coerceAtLeast(minR + 2)
-        var bestScore = -1f
-        var bestCx = cropW / 2
-        var bestCy = cropH / 2
-        var bestR = (minR + maxR) / 2
-
-        for (r in minR..maxR) {
-            val rOuter2 = (r * 1.15f).let { it * it }
-            val rInner2 = (r * 0.80f).let { it * it }
-            val coreR2 = (r * 0.50f).let { it * it }
-            val haloMaxR2 = (r * 1.42f).let { it * it }
-            for (cy in r until (cropH - r) step step) {
-                for (cx in r until (cropW - r) step step) {
-                    var ringHits = 0
-                    var ringTotal = 0
-                    var coreHits = 0
-                    var haloHits = 0
-                    var haloTotal = 0
-                    val bound = (r * 1.3f).roundToInt().coerceAtMost(minOf(cx, cy, cropW - 1 - cx, cropH - 1 - cy))
-                    for (dy in -bound..bound step 2) {
-                        val yy = (cy + dy) * cropW
-                        for (dx in -bound..bound step 2) {
-                            val d2 = (dx * dx + dy * dy).toFloat()
-                            val hit = binary[yy + cx + dx]
-                            if (d2 in rInner2..rOuter2) {
-                                ringTotal++
-                                if (hit) ringHits++
-                            } else if (d2 <= coreR2 && hit) {
-                                coreHits++
-                            } else if (d2 > rOuter2 && d2 <= haloMaxR2) {
-                                haloTotal++
-                                if (hit) haloHits++
-                            }
-                        }
-                    }
-                    if (ringTotal >= 6) {
-                        val ringRatio = ringHits.toFloat() / ringTotal.toFloat()
-                        val haloRatio = if (haloTotal > 0) haloHits.toFloat() / haloTotal.toFloat() else 0f
-                        val score = ringRatio * 2.0f + (coreHits / (ringTotal.toFloat() + 1f)) - haloRatio * 1.2f
-                        if (ringRatio >= 0.21f && haloRatio <= 0.62f && score > bestScore) {
-                            bestScore = score
-                            bestCx = cx
-                            bestCy = cy
-                            bestR = r
-                        }
-                    }
-                }
-            }
-        }
-
-        if (bestScore < 0.48f) {
-            return FireButtonDetectionResult(false, 0.84f, 0.74f, 50)
-        }
-        val normX = (cropStartXFrac + (bestCx.toFloat() / cropW.toFloat()) * cropWFrac).coerceIn(0.55f, 0.94f)
-        val normY = (cropStartYFrac + (bestCy.toFloat() / cropH.toFloat()) * cropHFrac).coerceIn(0.42f, 0.90f)
-        val radiusRatioToCrop = bestR.toFloat() / minOf(cropW, cropH).toFloat()
-        val estPct = (radiusRatioToCrop * 245f).roundToInt().coerceIn(38, 70)
-        return FireButtonDetectionResult(
-            found = true,
-            xFraction = normX,
-            yFraction = normY,
-            recommendedSizePct = estPct
-        )
-    }
-
-    /**
-     * Inspects a horizontal 3-slot strip `[Slot 1] [Slot 2] [Slot 3]` for slot highlight cues
-     * (retained for legacy strip diagnostics & unit tests).
-     */
-    fun analyzeWeaponSlotBar(
-        argbPixels: IntArray,
-        width: Int,
-        height: Int
-    ): WeaponBarAnalysisResult {
-        if (width < 18 || height < 8 || argbPixels.size < width * height) {
-            return WeaponBarAnalysisResult(FfWeaponSlot.UNKNOWN, false)
-        }
-        val t1End = width / 3
-        val t2End = (width * 2) / 3
-        var hits1 = 0
-        var hits2 = 0
-        var hits3 = 0
-
-        for (y in 0 until height) {
-            val rowOffset = y * width
-            for (x in 0 until width) {
-                val px = argbPixels[rowOffset + x]
-                val r = (px ushr 16) and 0xFF
-                val g = (px ushr 8) and 0xFF
-                val b = px and 0xFF
-
-                val isWhiteHighlight = r >= 215 && g >= 215 && b >= 215
-                val isRedHighlight = r >= 175 && (r - g) >= 55 && (r - b) >= 55
-                val isCyanOrGold = (b >= 185 && g >= 165 && r < 140) || (r >= 200 && g >= 155 && b < 100)
-                if (isWhiteHighlight || isRedHighlight || isCyanOrGold) {
-                    when {
-                        x < t1End -> hits1++
-                        x < t2End -> hits2++
-                        else -> hits3++
-                    }
-                }
-            }
-        }
-
-        val totalPixels = width * height
-        val hasWeaponHud = (hits1 + hits2 + hits3) >= (totalPixels * 0.03f)
-        val thirdPixels = (t1End * height).coerceAtLeast(1)
-        val minSlotThreshold = (thirdPixels * 0.045f)
-
-        val sorted = listOf(
-            FfWeaponSlot.SLOT_1_PRIMARY to hits1,
-            FfWeaponSlot.SLOT_2_SECONDARY to hits2,
-            FfWeaponSlot.SLOT_3_MELEE to hits3
-        ).sortedByDescending { it.second }
-
-        val top = sorted[0]
-        val second = sorted[1]
-        val activeSlot = if (top.second >= minSlotThreshold && top.second >= second.second * 1.15f) {
-            top.first
-        } else {
-            FfWeaponSlot.UNKNOWN
-        }
-        return WeaponBarAnalysisResult(activeSlot = activeSlot, hasWeaponHud = hasWeaponHud)
-    }
-
-    /**
-     * Scans inside the circular top-left minimap crop for pure-crimson gunshot/footstep pings
-     * across Front / Left / Right / Back quadrants (ignoring center self-marker & yellow/orange map details).
-     */
-    fun analyzeMinimapRadar(
-        argbPixels: IntArray,
-        width: Int,
-        height: Int,
-        baselineRedRatio: Float
-    ): MinimapRadarResult {
-        if (width < 12 || height < 12 || argbPixels.size < width * height) {
-            return MinimapRadarResult(FfRadarAlert.NONE, 0f, baselineRedRatio, false)
-        }
-        val cx = width / 2f
-        val cy = height / 2f
-        val minDim = minOf(width, height)
-        val centerIgnoreR2 = (minDim * 0.21f).let { it * it }
-        val outerCircleR2 = (minDim * 0.45f).let { it * it }
-        // Expanded so Training Ground's corner rectangular radar arrow still registers as minimap structure
-        val selfArrowR2 = (minDim * 0.36f).let { it * it }
-
-        var redCount = 0
-        var totalSampled = 0
-        var frontScore = 0
-        var leftScore = 0
-        var rightScore = 0
-        var backScore = 0
-        var centerSelfMarkerHits = 0
-
-        for (y in 0 until height) {
-            val rowOffset = y * width
-            for (x in 0 until width) {
-                val dx = x - cx
-                val dy = y - cy
-                val d2 = dx * dx + dy * dy
-                val px = argbPixels[rowOffset + x]
-                val r = (px ushr 16) and 0xFF
-                val g = (px ushr 8) and 0xFF
-                val b = px and 0xFF
-
-                val isCyanSelf = b >= 145 && (b - r) >= 22 && g >= 105
-                val isYellowSelf = r >= 190 && g >= 145 && b <= 90
-                if (d2 <= selfArrowR2 && (isCyanSelf || isYellowSelf)) {
-                    centerSelfMarkerHits++
-                }
-                if (d2 <= centerIgnoreR2 || d2 >= outerCircleR2) continue
-
-                totalSampled++
-                // Strictly pure crimson radar ping (rejects brownish-red roofs, yellow/orange teammates & snow/terrain accents)
-                val isRadarCrimson = r >= 205 && g <= 80 && b <= 80 && (r - b) >= 115 && (r - g) >= 115
-                if (isRadarCrimson) {
-                    redCount++
-                    if (abs(dx) > abs(dy)) {
-                        if (dx < 0f) leftScore++ else rightScore++
-                    } else {
-                        if (dy <= 0f) frontScore++ else backScore++
-                    }
-                }
-            }
-        }
-
-        val ratio = if (totalSampled > 0) redCount.toFloat() / totalSampled.toFloat() else 0f
-        val delta = (ratio - baselineRedRatio).coerceAtLeast(0f)
-        val minRedCount = if (width < 60) 9 else 13
-        val hasAlert = (delta >= 0.026f || ratio >= 0.055f) && redCount >= minRedCount
-
-        val nextBaseline = if (hasAlert) {
-            baselineRedRatio
-        } else {
-            ((baselineRedRatio * 0.90f) + (ratio * 0.10f)).coerceIn(0f, 0.20f)
-        }
-
-        val alert = if (!hasAlert) {
-            FfRadarAlert.NONE
-        } else {
-            val maxScore = maxOf(frontScore, leftScore, rightScore, backScore)
-            when {
-                maxScore < 3 -> FfRadarAlert.NONE
-                maxScore == leftScore -> FfRadarAlert.LEFT
-                maxScore == rightScore -> FfRadarAlert.RIGHT
-                maxScore == backScore -> FfRadarAlert.BACK
-                else -> FfRadarAlert.FRONT
-            }
-        }
-        return MinimapRadarResult(
-            alert = alert,
-            dangerRatio = ratio,
-            nextBaselineRedRatio = nextBaseline,
-            hasMinimapStructure = centerSelfMarkerHits >= 2
-        )
-    }
-
-    fun buildQteActionPrompt(
-        enemyLocked: Boolean,
-        movement: FfTargetMovement,
-        playStyle: FfPlayStyle,
-        inMatch: Boolean = true,
-        activeWeaponSlot: FfWeaponSlot = FfWeaponSlot.UNKNOWN,
-        recoilState: FfRecoilCoachState = FfRecoilCoachState.READY
-    ): String {
-        if (!inMatch) return "LOBBY • STANDBY"
-        if (recoilState == FfRecoilCoachState.RESET_NOW) {
-            return "↻ RESET RECOIL"
-        }
-        if (recoilState == FfRecoilCoachState.SWAP_GLOO) {
-            return "⚡ GLOO / SWAP"
-        }
-        if (!enemyLocked) {
-            return if (activeWeaponSlot == FfWeaponSlot.SLOT_3_MELEE) {
-                "FIST • SPRINT"
-            } else {
-                "SCANNING AIM"
-            }
-        }
-        if (activeWeaponSlot == FfWeaponSlot.SLOT_3_MELEE) {
-            return "SWAP GUN / GLOO"
-        }
-        val dirArrow = when (movement) {
-            FfTargetMovement.LEFT_RUN -> "↖"
-            FfTargetMovement.RIGHT_RUN -> "↗"
-            FfTargetMovement.CENTER_STILL -> "↑"
-        }
-        return when (playStyle) {
-            FfPlayStyle.ONE_TAP -> "WHIP $dirArrow → GLOO"
-            FfPlayStyle.SMG_RUSH -> "BURST $dirArrow NOW"
-            FfPlayStyle.AR_SPRAY -> "3-TAP $dirArrow NOW"
-            FfPlayStyle.SNIPER -> "FLICK $dirArrow → SWAP"
-            FfPlayStyle.ALL_ROUNDER -> "DRAG $dirArrow NOW"
-        }
-    }
-
-    /**
-     * "Sixth Sense" Peripheral Flank Motion Detector:
-     * Inspects a mid-screen horizontal combat panorama band (`y: 26%..66% H, x: 0%..100% W`).
-     * Compares left/right peripheral motion against center camera motion so camera panning does NOT
-     * false-trigger; only localized lateral movement on one flank while camera is steady fires LEFT/RIGHT.
-     */
-    fun analyzeFlankMotion(
-        argbPixels: IntArray,
-        width: Int,
-        height: Int,
-        previousBandLuma: ByteArray?
-    ): FlankMotionResult {
-        if (width < 48 || height < 12 || argbPixels.size < width * height) {
-            return FlankMotionResult(
-                flankAlert = FfRadarAlert.NONE,
-                leftMotionRatio = 0f,
-                rightMotionRatio = 0f,
-                centerMotionRatio = 0f,
-                nextBandLuma = previousBandLuma ?: ByteArray(0)
-            )
-        }
-        val nextLuma = ByteArray(width * height)
-        val hasPrev = previousBandLuma != null && previousBandLuma.size == width * height
-
-        val leftMinX = (width * 0.05f).roundToInt()
-        val leftMaxX = (width * 0.22f).roundToInt()
-        val centerMinX = (width * 0.36f).roundToInt()
-        val centerMaxX = (width * 0.64f).roundToInt()
-        val rightMinX = (width * 0.78f).roundToInt()
-        val rightMaxX = (width * 0.95f).roundToInt().coerceAtMost(width - 1)
-        val selfCutY = (height * 0.56f).roundToInt()
-        val selfCutX = (width * 0.48f).roundToInt()
-
-        var leftMoving = 0
-        var leftTotal = 0
-        var centerMoving = 0
-        var centerTotal = 0
-        var rightMoving = 0
-        var rightTotal = 0
-
-        for (y in 0 until height) {
-            val rowOffset = y * width
-            for (x in 0 until width) {
-                val idx = rowOffset + x
-                val px = argbPixels[idx]
-                val r = (px ushr 16) and 0xFF
-                val g = (px ushr 8) and 0xFF
-                val b = px and 0xFF
-                val luma = ((r + (g shl 1) + b) ushr 2).coerceIn(0, 255)
-                nextLuma[idx] = luma.toByte()
-
-                if (!hasPrev) continue
-                val diff = abs(luma - (previousBandLuma!![idx].toInt() and 0xFF))
-                val isMoving = diff >= 24
-
-                when {
-                    x in leftMinX..leftMaxX -> {
-                        leftTotal++
-                        if (isMoving) leftMoving++
-                    }
-                    x in centerMinX..centerMaxX && !(y >= selfCutY && x <= selfCutX) -> {
-                        centerTotal++
-                        if (isMoving) centerMoving++
-                    }
-                    x in rightMinX..rightMaxX -> {
-                        rightTotal++
-                        if (isMoving) rightMoving++
-                    }
-                }
-            }
-        }
-
-        if (!hasPrev) {
-            return FlankMotionResult(
-                flankAlert = FfRadarAlert.NONE,
-                leftMotionRatio = 0f,
-                rightMotionRatio = 0f,
-                centerMotionRatio = 0f,
-                nextBandLuma = nextLuma
-            )
-        }
-
-        val leftRatio = if (leftTotal > 0) leftMoving.toFloat() / leftTotal.toFloat() else 0f
-        val centerRatio = if (centerTotal > 0) centerMoving.toFloat() / centerTotal.toFloat() else 0f
-        val rightRatio = if (rightTotal > 0) rightMoving.toFloat() / rightTotal.toFloat() else 0f
-
-        val cameraSteady = centerRatio <= 0.16f
-        val alert = if (!cameraSteady) {
-            FfRadarAlert.NONE
-        } else {
-            val leftDominant = leftRatio >= 0.16f &&
-                leftRatio >= rightRatio * 1.45f &&
-                leftRatio >= centerRatio + 0.09f
-            val rightDominant = rightRatio >= 0.16f &&
-                rightRatio >= leftRatio * 1.45f &&
-                rightRatio >= centerRatio + 0.09f
-            when {
-                leftDominant -> FfRadarAlert.LEFT
-                rightDominant -> FfRadarAlert.RIGHT
-                else -> FfRadarAlert.NONE
-            }
-        }
-
-        return FlankMotionResult(
-            flankAlert = alert,
-            leftMotionRatio = leftRatio,
-            rightMotionRatio = rightRatio,
-            centerMotionRatio = centerRatio,
-            nextBandLuma = nextLuma
-        )
-    }
-
-    /**
-     * Detects active Free Fire ADS Scope-In (2x / 4x / Sniper zoom frame) inside the center ROI
-     * by checking either dark outer sniper vignette corners OR symmetric dark reticle cross-axes.
-     */
     fun analyzeScopeInState(
         argbPixels: IntArray,
         width: Int,
@@ -1028,7 +800,6 @@ object FfLiveVisionAnalyzer {
             return (r + (g shl 1) + b) ushr 2
         }
 
-        // 1. Check Sniper / Dark Circular Scope Vignette in outer corners vs center bore
         val cornerW = (width * 0.16f).roundToInt().coerceAtLeast(3)
         val cornerH = (height * 0.18f).roundToInt().coerceAtLeast(3)
         var cornerLumaSum = 0L
@@ -1060,7 +831,6 @@ object FfLiveVisionAnalyzer {
             return true
         }
 
-        // 2. Check crisp 2x / 4x / Sniper cross-axis reticle lines across cy and cx
         val offset = 4.coerceAtMost(minOf(width, height) / 6)
         val hMinX = (width * 0.14f).roundToInt()
         val hMaxX = (width * 0.86f).roundToInt().coerceAtMost(width - 1)
@@ -1073,9 +843,7 @@ object FfLiveVisionAnalyzer {
             val topBg = lumaAt(x, (cy - offset).coerceAtLeast(0))
             val botBg = lumaAt(x, (cy + offset).coerceAtMost(height - 1))
             val avgBg = (topBg + botBg) * 0.5f
-            if (axisL <= 78 && (avgBg - axisL) >= 24f) {
-                hCrossHits++
-            }
+            if (axisL <= 78 && (avgBg - axisL) >= 24f) hCrossHits++
         }
 
         val vMinY = (height * 0.14f).roundToInt()
@@ -1089,9 +857,7 @@ object FfLiveVisionAnalyzer {
             val leftBg = lumaAt((cx - offset).coerceAtLeast(0), y)
             val rightBg = lumaAt((cx + offset).coerceAtMost(width - 1), y)
             val avgBg = (leftBg + rightBg) * 0.5f
-            if (axisL <= 78 && (avgBg - axisL) >= 24f) {
-                vCrossHits++
-            }
+            if (axisL <= 78 && (avgBg - axisL) >= 24f) vCrossHits++
         }
 
         val hRatio = if (hSamples > 0) hCrossHits.toFloat() / hSamples.toFloat() else 0f
@@ -1113,15 +879,14 @@ object FfLiveVisionAnalyzer {
     fun isEffectiveBuyPhase(
         inMatch: Boolean,
         buyButtonDetected: Boolean,
-        enemyLocked: Boolean,
+        enemyPresent: Boolean,
         ammoChanged: Boolean,
-        damageDirection: FfRadarAlert,
+        damageFlashActive: Boolean,
         hasHpBar: Boolean,
         hpFraction: Float
     ): Boolean {
         if (!inMatch || !buyButtonDetected) return false
-        if (enemyLocked || ammoChanged || damageDirection != FfRadarAlert.NONE) return false
-        // Reject mid-fight / Training Ground STORE cart popup when player is injured
+        if (enemyPresent || ammoChanged || damageFlashActive) return false
         if (hasHpBar && hpFraction < 0.85f) return false
         return true
     }

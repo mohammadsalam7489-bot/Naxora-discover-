@@ -32,15 +32,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Reliable Foreground Service that detects when Free Fire opens or closes using
- * sliding-window Android [UsageEvents] tracking ([FfForegroundTracker]).
- *
- * Key stability fixes:
- * - Never loses an active Free Fire session just because no new ACTIVITY_RESUMED event
- *   occurred during gameplay (unlike short queryEvents + noisy queryUsageStats fallbacks).
- * - Ignores OEM Game Space/Turbo overlays, keyboards, WebViews, Play Billing, and SystemUI.
- * - Survives swiping Naxora from Recents via `stopWithTask="false"` + `onTaskRemoved` restart alarm.
- * - Pauses polling completely when screen is OFF to preserve battery.
+ * Optional foreground service that watches for Free Fire launch (when enabled by user +
+ * Usage Access granted) and displays a clean "Start Cast Sensitivity Coach" prompt notification.
  */
 class FfMonitorService : Service() {
 
@@ -48,8 +41,8 @@ class FfMonitorService : Service() {
     private val stateMachine = FfDetectionStateMachine(closeGraceMs = 8_000L)
     private val fgTracker by lazy { FfForegroundTracker(ownPackageName = packageName) }
     private var monitorJob: Job? = null
-    @Volatile private var ffModeEnabled = false
-    @Volatile private var autoStartOnFfLaunch = false
+
+    @Volatile private var autoPromptEnabled = false
     @Volatile private var isScreenInteractive = true
     @Volatile private var userManuallyDisabled = false
     private var lastEventQueryTimeMs: Long = 0L
@@ -57,13 +50,9 @@ class FfMonitorService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    isScreenInteractive = false
-                }
+                Intent.ACTION_SCREEN_OFF -> isScreenInteractive = false
                 Intent.ACTION_SCREEN_ON,
-                Intent.ACTION_USER_PRESENT -> {
-                    isScreenInteractive = true
-                }
+                Intent.ACTION_USER_PRESENT -> isScreenInteractive = true
             }
         }
     }
@@ -85,22 +74,18 @@ class FfMonitorService : Service() {
         FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = started) }
 
         scope.launch {
-            runCatching { FfMusicPreferencesStore.ensureAutoProDefaultsIfNeeded(applicationContext) }
-            // Hydrate immediately before flow emits
+            runCatching { FfMusicPreferencesStore.purgeLegacyMusicAndHackStorage(applicationContext) }
             val initial = runCatching { FfMusicPreferencesStore.getSnapshot(applicationContext) }.getOrNull()
             if (initial != null) {
-                ffModeEnabled = initial.enabled
-                autoStartOnFfLaunch = initial.autoStartOnFfLaunch
+                autoPromptEnabled = initial.autoPromptOnFfLaunch
             }
 
             FfMusicPreferencesStore.observe(applicationContext).collectLatest { prefs ->
-                ffModeEnabled = prefs.enabled
-                autoStartOnFfLaunch = prefs.autoStartOnFfLaunch
-                if (!prefs.enabled) {
+                autoPromptEnabled = prefs.autoPromptOnFfLaunch
+                if (!prefs.autoPromptOnFfLaunch) {
                     userManuallyDisabled = true
                     cancelRestartAlarm(applicationContext)
                     cancelDetectedNotification()
-                    FfMusicPlaybackService.stopSessionSafely(applicationContext)
                     FfMusicRuntimeBus.update {
                         it.copy(
                             freeFireDetected = false,
@@ -116,12 +101,11 @@ class FfMonitorService : Service() {
         }
 
         monitorJob = scope.launch {
-            // Seed initial state from recent 2-minute window so already-open Free Fire is detected immediately
             val seedNow = System.currentTimeMillis()
             lastEventQueryTimeMs = seedNow - INITIAL_LOOKBACK_MS
 
             while (isActive) {
-                if (!ffModeEnabled) {
+                if (!autoPromptEnabled) {
                     delay(800L)
                     continue
                 }
@@ -139,7 +123,7 @@ class FfMonitorService : Service() {
 
                 when (
                     val event = stateMachine.onForegroundPackage(
-                        ffModeEnabled = ffModeEnabled,
+                        ffModeEnabled = autoPromptEnabled,
                         foregroundPackage = activePkg,
                         nowMs = nowMs,
                         ownPackageName = packageName
@@ -153,15 +137,9 @@ class FfMonitorService : Service() {
                                 monitorServiceRunning = true
                             )
                         }
-                        if (autoStartOnFfLaunch) {
-                            val musicStarted = FfMusicPlaybackService.startMusic(applicationContext)
-                            if (!musicStarted) {
-                                FfMusicRuntimeBus.update {
-                                    it.copy(statusMessage = "Tap START MUSIC in notification (OS blocked background launch)")
-                                }
-                            }
+                        if (!FfLiveVisionBus.state.value.isActive) {
+                            showFreeFireDetectedNotification(event.packageName)
                         }
-                        showFreeFireDetectedNotification(event.packageName)
                     }
                     FfDetectionEvent.StopSessionAndPause -> {
                         FfLiveVisionBus.consentDeclinedThisSession = false
@@ -169,7 +147,6 @@ class FfMonitorService : Service() {
                         FfMusicRuntimeBus.update {
                             it.copy(freeFireDetected = false, detectedPackage = null)
                         }
-                        FfMusicPlaybackService.stopSessionSafely(applicationContext)
                     }
                     FfDetectionEvent.NoOp -> Unit
                 }
@@ -184,9 +161,8 @@ class FfMonitorService : Service() {
             userManuallyDisabled = true
             cancelRestartAlarm(applicationContext)
             scope.launch {
-                FfMusicPreferencesStore.setEnabled(applicationContext, false)
+                FfMusicPreferencesStore.setAutoPromptOnFfLaunch(applicationContext, false)
                 cancelDetectedNotification()
-                FfMusicPlaybackService.stopSessionSafely(applicationContext)
                 stopSelf()
             }
             return START_NOT_STICKY
@@ -197,7 +173,7 @@ class FfMonitorService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (ffModeEnabled && !userManuallyDisabled && FfPermissionHelper.hasUsageStatsPermission(applicationContext)) {
+        if (autoPromptEnabled && !userManuallyDisabled && FfPermissionHelper.hasUsageStatsPermission(applicationContext)) {
             scheduleRestartAlarm(applicationContext, delayMs = 1_500L)
         }
         super.onTaskRemoved(rootIntent)
@@ -210,25 +186,19 @@ class FfMonitorService : Service() {
         monitorJob?.cancel()
         cancelDetectedNotification()
         FfMusicRuntimeBus.update { it.copy(monitorServiceRunning = false) }
-        if (ffModeEnabled && !userManuallyDisabled && FfPermissionHelper.hasUsageStatsPermission(applicationContext)) {
+        if (autoPromptEnabled && !userManuallyDisabled && FfPermissionHelper.hasUsageStatsPermission(applicationContext)) {
             scheduleRestartAlarm(applicationContext, delayMs = 2_000L)
         }
         scope.cancel()
         super.onDestroy()
     }
 
-    /**
-     * Reads incremental UsageEvents transitions (`ACTIVITY_RESUMED` / `ACTIVITY_STOPPED`)
-     * into [fgTracker]. Only falls back to `queryUsageStats` when the tracker has never seen
-     * ANY foreground app yet (e.g., fresh service start before user switched apps).
-     */
     private fun pollForegroundPackage(nowMs: Long): String? {
         return runCatching {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
             val startMs = (lastEventQueryTimeMs - EVENT_OVERLAP_MS).coerceAtLeast(nowMs - MAX_LOOKBACK_MS)
             val events = usm.queryEvents(startMs, nowMs)
             val event = UsageEvents.Event()
-            var sawAnyRelevantEvent = false
 
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
@@ -247,24 +217,15 @@ class FfMonitorService : Service() {
                         type == UsageEvents.Event.MOVE_TO_BACKGROUND)
 
                 when {
-                    isResumed -> {
-                        fgTracker.onResumed(pkg, ts)
-                        sawAnyRelevantEvent = true
-                    }
-                    isStopped && FfDetectionLogic.isFreeFirePackage(pkg) -> {
-                        fgTracker.onStopped(pkg, ts)
-                        sawAnyRelevantEvent = true
-                    }
+                    isResumed -> fgTracker.onResumed(pkg, ts)
+                    isStopped && FfDetectionLogic.isFreeFirePackage(pkg) -> fgTracker.onStopped(pkg, ts)
                 }
             }
             lastEventQueryTimeMs = nowMs
 
             val tracked = fgTracker.resolveActivePackage()
-            if (tracked != null) {
-                return@runCatching tracked
-            }
+            if (tracked != null) return@runCatching tracked
 
-            // Bootstrap fallback whenever tracker has no active app and FF session hasn't latched yet
             if (!stateMachine.isCurrentlyInFreeFire) {
                 val stats = usm.queryUsageStats(
                     UsageStatsManager.INTERVAL_DAILY,
@@ -308,10 +269,10 @@ class FfMonitorService : Service() {
         }.getOrNull()
 
         val notification = NotificationCompat.Builder(this, FfMusicRuntimeBus.CHANNEL_MONITOR_ID)
-            .setSmallIcon(R.drawable.ic_music_note)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setLargeIcon(largeIcon)
-            .setContentTitle("Naxora FF Mode Active")
-            .setContentText("Auto-detecting Free Fire • Tap to manage")
+            .setContentTitle("Naxora Cast Coach Armed")
+            .setContentText("Ready to prompt Cast Sensitivity when Free Fire launches")
             .setContentIntent(openPending)
             .setOngoing(true)
             .setSilent(true)
@@ -334,7 +295,7 @@ class FfMonitorService : Service() {
             FfMusicRuntimeBus.update {
                 it.copy(
                     monitorServiceRunning = false,
-                    statusMessage = "Monitor foreground blocked: ${err.javaClass.simpleName}"
+                    statusMessage = "Auto-prompt foreground blocked: ${err.javaClass.simpleName}"
                 )
             }
             false
@@ -344,24 +305,15 @@ class FfMonitorService : Service() {
     private fun showFreeFireDetectedNotification(detectedPackage: String) {
         if (!FfPermissionHelper.hasNotificationPermission(this)) return
 
-        val startMusicIntent = Intent(this, FfMusicPlaybackService::class.java).apply {
-            action = FfMusicPlaybackService.ACTION_START_FF_MUSIC
+        val startCastIntent = Intent(this, FfVisionConsentActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
-        val startPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(
-                this,
-                REQ_START_MUSIC,
-                startMusicIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else {
-            PendingIntent.getService(
-                this,
-                REQ_START_MUSIC,
-                startMusicIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
+        val startCastPending = PendingIntent.getActivity(
+            this,
+            REQ_START_CAST,
+            startCastIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val notNowIntent = Intent(this, FfBootAndActionReceiver::class.java).apply {
             action = FfMusicRuntimeBus.ACTION_NOT_NOW
@@ -390,19 +342,19 @@ class FfMonitorService : Service() {
 
         val editionLabel = if (detectedPackage == "com.dts.freefiremax") "Free Fire MAX" else "Free Fire"
         val notification = NotificationCompat.Builder(this, FfMusicRuntimeBus.CHANNEL_DETECT_ID)
-            .setSmallIcon(R.drawable.ic_music_note)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setLargeIcon(largeIcon)
-            .setContentTitle("NAXORA – FREE FIRE DETECTED")
-            .setContentText("Ready for your gaming music? ($editionLabel)")
+            .setContentTitle("$editionLabel Detected")
+            .setContentText("Start Cast to analyze your playstyle & get confirmed sensitivity")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("Ready for your gaming music? Tap START MUSIC to launch your dedicated 50-track FF player and floating Naxora icon.")
+                    .bigText("Play a Training Ground round or Match with Cast active so Naxora analyzes your shots, scopes, pan speed & FPS for exact sensitivity.")
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setAutoCancel(true)
             .setContentIntent(openPending)
-            .addAction(0, "START MUSIC", startPending)
+            .addAction(0, "START CAST", startCastPending)
             .addAction(0, "NOT NOW", notNowPending)
             .build()
 
@@ -425,7 +377,7 @@ class FfMonitorService : Service() {
         private const val EVENT_OVERLAP_MS = 2_000L
         private const val REQ_OPEN_SETTINGS = 7201
         private const val REQ_DISABLE_MODE = 7202
-        private const val REQ_START_MUSIC = 7203
+        private const val REQ_START_CAST = 7203
         private const val REQ_NOT_NOW = 7204
         private const val REQ_DETECT_TAP = 7205
         private const val REQ_RESTART_ALARM = 7206
@@ -440,7 +392,7 @@ class FfMonitorService : Service() {
                 FfMusicRuntimeBus.update {
                     it.copy(
                         monitorServiceRunning = false,
-                        statusMessage = "Auto-detector start blocked: ${err.javaClass.simpleName}"
+                        statusMessage = "Auto-prompt service blocked: ${err.javaClass.simpleName}"
                     )
                 }
                 false

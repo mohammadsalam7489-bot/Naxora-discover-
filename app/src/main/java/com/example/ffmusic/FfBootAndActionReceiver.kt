@@ -30,7 +30,7 @@ class FfBootAndActionReceiver : BroadcastReceiver() {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val prefs = FfMusicPreferencesStore.getSnapshot(context)
-                        if (prefs.enabled && FfPermissionHelper.hasUsageStatsPermission(context)) {
+                        if (prefs.autoPromptOnFfLaunch && FfPermissionHelper.hasUsageStatsPermission(context)) {
                             FfMonitorService.startSafely(context)
                         }
                     } finally {

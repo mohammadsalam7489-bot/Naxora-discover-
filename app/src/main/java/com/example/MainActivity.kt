@@ -72,10 +72,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.analytics.AnalyticsTracker
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.LiveOtaPatchService
+import com.example.ffmusic.FfCastSensitivityScreen
+import com.example.ffmusic.FfLiveVisionBus
 import com.example.ffmusic.FfMonitorService
 import com.example.ffmusic.FfMusicPreferencesStore
 import com.example.ffmusic.FfMusicRuntimeBus
-import com.example.ffmusic.FfMusicSettingsScreen
 import com.example.ffmusic.FfPermissionHelper
 import com.example.ffmusic.FfPreferencesState
 import com.example.model.WebsiteCategory
@@ -141,7 +142,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (FfPermissionHelper.hasUsageStatsPermission(applicationContext)) {
             lifecycleScope.launch {
-                val enabled = runCatching { FfMusicPreferencesStore.getSnapshot(applicationContext).enabled }.getOrDefault(false)
+                val enabled = runCatching { FfMusicPreferencesStore.getSnapshot(applicationContext).autoPromptOnFfLaunch }.getOrDefault(false)
                 if (enabled) {
                     FfMonitorService.startSafely(applicationContext)
                 }
@@ -207,16 +208,21 @@ fun WebNexusAppRoot(
     val ffPrefs by FfMusicPreferencesStore.observe(context).collectAsStateWithLifecycle(
         initialValue = FfPreferencesState()
     )
+    val castVisionState by FfLiveVisionBus.state.collectAsStateWithLifecycle()
 
     var splashFinished by rememberSaveable { mutableStateOf(false) }
     var revealProgress by remember { mutableFloatStateOf(if (splashFinished) 1f else 0f) }
+
+    LaunchedEffect(Unit) {
+        FfMusicPreferencesStore.purgeLegacyMusicAndHackStorage(context)
+    }
 
     LaunchedEffect(activeNavTab) {
         AnalyticsTracker.logScreenView(context, activeNavTab.name)
     }
 
-    LaunchedEffect(ffPrefs.enabled) {
-        if (ffPrefs.enabled && FfPermissionHelper.hasUsageStatsPermission(context)) {
+    LaunchedEffect(ffPrefs.autoPromptOnFfLaunch) {
+        if (ffPrefs.autoPromptOnFfLaunch && FfPermissionHelper.hasUsageStatsPermission(context)) {
             FfMonitorService.startSafely(context)
         }
     }
@@ -225,7 +231,7 @@ fun WebNexusAppRoot(
         if (openFfMusicNonce > 0) {
             splashFinished = true
             revealProgress = 1f
-            viewModel.selectNavTab(AppNavTab.FF_MUSIC)
+            viewModel.selectNavTab(AppNavTab.CAST_SENS)
         }
     }
 
@@ -348,7 +354,7 @@ fun WebNexusAppRoot(
                                             icon = {
                                                 BadgedBox(
                                                     badge = {
-                                                        if (tab == AppNavTab.FF_MUSIC && ffPrefs.enabled) {
+                                                        if (tab == AppNavTab.CAST_SENS && (castVisionState.isActive || ffPrefs.autoPromptOnFfLaunch)) {
                                                             Badge(
                                                                 containerColor = VerifiedGreen,
                                                                 modifier = Modifier.size(7.dp)
@@ -408,7 +414,7 @@ fun WebNexusAppRoot(
                                         icon = {
                                             BadgedBox(
                                                 badge = {
-                                                    if (tab == AppNavTab.FF_MUSIC && ffPrefs.enabled) {
+                                                    if (tab == AppNavTab.CAST_SENS && (castVisionState.isActive || ffPrefs.autoPromptOnFfLaunch)) {
                                                         Badge(
                                                             containerColor = VerifiedGreen,
                                                             modifier = Modifier.size(7.dp)
@@ -492,9 +498,12 @@ fun WebNexusAppRoot(
                                         onBack = viewModel::closeDirectoryOverlay
                                     )
 
-                                    tab == AppNavTab.FF_MUSIC -> FfMusicSettingsScreen(
+                                    tab == AppNavTab.CAST_SENS -> FfCastSensitivityScreen(
                                         onBack = { viewModel.selectNavTab(AppNavTab.DISCOVER) },
-                                        embeddedInTab = true
+                                        embeddedInTab = true,
+                                        onShowMessage = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
                                     )
 
                                     tab == AppNavTab.SCAN_LINK -> ScanLinkTabScreen(

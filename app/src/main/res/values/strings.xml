@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Naxora Web</string>
-    <string name="app_tagline">Smart Web Discovery &amp; FF Music Hub</string>
+    <string name="app_tagline">Smart Web Discovery &amp; Cast Sensitivity Coach</string>
     <string name="home_headline">Describe any task.\nDiscover the exact website.</string>
     <string name="home_subheadline">Ask in English, Hindi, or Hinglish—no history or personal data saved.</string>
     <string name="search_placeholder">e.g. Remove vocals from a song, update PAN card…</string>
@@ -61,6 +61,6 @@
     <string name="music_share_song_label">Share Song</string>
     <string name="music_browse_genres_title">Browse All Genres</string>
     <string name="music_followed_artists_title">Followed Artists</string>
-    <string name="ff_music_button">FF MUSIC</string>
-    <string name="ff_music_mode_title">FF Music Mode</string>
+    <string name="cast_sens_tab_label">Cast Sens</string>
+    <string name="cast_sens_title">Cast Sensitivity Coach</string>
 </resources>
